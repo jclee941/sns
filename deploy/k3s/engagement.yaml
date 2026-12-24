@@ -1,0 +1,432 @@
+# The engagement schedulers, one StatefulSet each. Each reaches the session browser's DevTools directly
+# through the cluster-internal Service http://sns-session-browser:9223 (guarded by networkpolicy.yaml);
+# DevTools never leaves the cluster network.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-engage-exchange
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-engage-exchange
+spec:
+  # One pod with the fixed name sns-engage-exchange-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-engage-exchange
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-engage-exchange
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-engage-exchange
+        sns.example.com/devtools-client: "true"
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 1560
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/browser-worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+      containers:
+        - name: scheduler
+          image: ghcr.io/jclee941/sns/browser-worker
+          command: ["bun", "src/runtime/scheduler.ts", "exchange"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+            - configMapRef:
+                name: browser-env
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-engage-invitations
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-engage-invitations
+spec:
+  # One pod with the fixed name sns-engage-invitations-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-engage-invitations
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-engage-invitations
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-engage-invitations
+        sns.example.com/devtools-client: "true"
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 1560
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/browser-worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+      containers:
+        - name: scheduler
+          image: ghcr.io/jclee941/sns/browser-worker
+          command: ["bun", "src/runtime/scheduler.ts", "invitations"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+            - configMapRef:
+                name: browser-env
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-engage-followers
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-engage-followers
+spec:
+  # One pod with the fixed name sns-engage-followers-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-engage-followers
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-engage-followers
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-engage-followers
+        sns.example.com/devtools-client: "true"
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 1560
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/browser-worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+      containers:
+        - name: scheduler
+          image: ghcr.io/jclee941/sns/browser-worker
+          command: ["bun", "src/runtime/scheduler.ts", "followers"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+            - configMapRef:
+                name: browser-env
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-engage-comments
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-engage-comments
+spec:
+  # One pod with the fixed name sns-engage-comments-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-engage-comments
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-engage-comments
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-engage-comments
+        sns.example.com/devtools-client: "true"
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 1560
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/browser-worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+      containers:
+        - name: scheduler
+          image: ghcr.io/jclee941/sns/browser-worker
+          command: ["bun", "src/runtime/scheduler.ts", "comments"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+            - configMapRef:
+                name: browser-env
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-engage-growth
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-engage-growth
+spec:
+  # One pod with the fixed name sns-engage-growth-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-engage-growth
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-engage-growth
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-engage-growth
+        sns.example.com/devtools-client: "true"
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 1560
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/browser-worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+      containers:
+        - name: scheduler
+          image: ghcr.io/jclee941/sns/browser-worker
+          command: ["bun", "src/runtime/scheduler.ts", "growth-browser"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+            - configMapRef:
+                name: browser-env
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+        - name: tmp
+          emptyDir: {}

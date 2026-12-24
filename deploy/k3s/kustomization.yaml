@@ -1,0 +1,48 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sns
+resources:
+  - namespace.yaml
+  - storage.yaml
+  - networkpolicy.yaml
+  - session-browser.yaml
+  - web.yaml
+  - cloudflared.yaml
+  - engagement.yaml
+  - deal-collect.yaml
+  - workers.yaml
+  - card-news.yaml
+  - operator.yaml
+  - runner.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: sns
+    includeSelectors: false
+# The sole deployment image pins. Releases edit the worker digests; the browser pin changes by hand.
+images:
+  - name: ghcr.io/jclee941/sns/worker
+    digest: sha256:c030e0f5dac4fa69faa6cece8ce72b38a39cb88a6be378b818765e40f3b8279c
+  - name: ghcr.io/jclee941/sns/render-worker
+    digest: sha256:8f0cba7003e3a3062e794faad2825ef91a32a8584c275add3336fc4132d5a393
+  - name: ghcr.io/jclee941/sns/browser-worker
+    digest: sha256:089a24406ecda593fd822f94458a1757d37b443a3e9856f5356a406538476d56
+  - name: ghcr.io/jclee941/sns/session-browser
+    digest: sha256:fc93f8f268d4906ce1f382758da11f79ff5f22d42621bca4363ac7b5390a9b38
+configMapGenerator:
+  # The non-secret process environment the Compose services set. Credentials, provider holds and the web
+  # session stay in the mutable /state/runtime.env; they must never become a Secret or ConfigMap.
+  - name: worker-env
+    literals:
+      - TZ=Asia/Seoul
+      - SNS_DATA_DIR=/data
+      - SNS_ENV_PATH=/state/runtime.env
+      # One shared job-outcome directory so the daily report can read every scheduler's health.
+      - SNS_JOB_OUTCOMES_DIR=/data/scheduler-outcomes
+  - name: browser-env
+    literals:
+      - SNS_CDP_URL=http://sns-session-browser:9223
+      - SNS_OMOWRIGHT_LOADER=/opt/sns-browser/scripts/omowright.mjs
+      - SNS_INCOMING_COMMENTS_OWNER=comments
+  - name: preflight
+    files:
+      - preflight.sh

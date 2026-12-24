@@ -1,0 +1,61 @@
+name: ci
+
+# Required check for the main branch ruleset: the job name "verify" must stay exactly that.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: ci-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Changed paths
+        id: changed-paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Three dots: only the PR's own changes, not commits main gained after the branch point.
+          changed_paths=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
+          docs_only=true
+          while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            case "$path" in
+              *.md|docs/*|.omo/*) ;;
+              *) docs_only=false; break ;;
+            esac
+          done <<EOF
+          $changed_paths
+          EOF
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
+      - name: Verify model and doc guards for documentation-only changes
+        if: steps.changed-paths.outputs.docs_only == 'true'
+        shell: bash
+        run: |
+          sh scripts/release/toolchain.sh "$RUNNER_TEMP/sns-toolchain"
+          "$RUNNER_TEMP/sns-toolchain/bun" test --isolate ./tests/evidence/architecture/model-registry.test.ts ./tests/evidence/architecture/model-literals.test.ts ./tests/evidence/architecture/docs-consistency.test.ts
+          echo "DOCS_ONLY: model and doc guards passed; full suites skipped" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify
+        if: steps.changed-paths.outputs.docs_only != 'true'
+        uses: ./.github/actions/verify
+        with:
+          ghcr_token: ${{ secrets.SNS_GHCR_TOKEN }}

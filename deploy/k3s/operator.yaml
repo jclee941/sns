@@ -1,0 +1,87 @@
+# Idle pod with a worker's mounts and direct cluster DevTools access plus a read-only view of the browser profile and the seal.
+# It never starts a scheduler and has no start gate: it is where the copied state is checked before it is sealed,
+# where the browser login is verified, and where manual CLIs run under the same publish lock as the workers.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-operator
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-operator
+spec:
+  # One pod with the fixed name sns-operator-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-operator
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-operator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-operator
+        sns.example.com/devtools-client: "true"
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      containers:
+        - name: shell
+          image: ghcr.io/jclee941/sns/browser-worker
+          command: ["sleep", "infinity"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+            - configMapRef:
+                name: browser-env
+          env:
+            - name: SNS_SESSION_BROWSER_PROFILE
+              value: /browser-profile
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+            - name: state
+              mountPath: /browser-profile
+              subPath: session-browser
+              readOnly: true
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: preflight
+              mountPath: /preflight
+              readOnly: true
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+        - name: tmp
+          emptyDir: {}
+        - name: preflight
+          configMap:
+            name: preflight

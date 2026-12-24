@@ -1,0 +1,58 @@
+# No pod accepts connections unless a rule below says so.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# The public origin: the tunnel connector reaches it through the Service, LAN clients through the NodePort.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: sns-web
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: 8790
+---
+# DevTools only for the engagement workers and the operator pod; the desktop only for the web server's
+# authenticated /browser proxy. Nothing outside this namespace can reach either port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: session-browser
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: sns-session-browser
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              sns.example.com/devtools-client: "true"
+      ports:
+        - port: 9223
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: sns-web
+      ports:
+        - port: 6080
+---
+# The cookie exporter ran with "network_mode: none" on the retired deployment. Same here: nothing in, nothing out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: session-refresh
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: sns-session-refresh
+  policyTypes: [Ingress, Egress]

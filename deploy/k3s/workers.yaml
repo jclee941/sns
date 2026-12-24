@@ -1,0 +1,457 @@
+# Schedulers on the API image. Commands use the shared runtime job table.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-session-token
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-session-token
+spec:
+  # One pod with the fixed name sns-session-token-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-session-token
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-session-token
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-session-token
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 1560
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+      containers:
+        - name: scheduler
+          image: ghcr.io/jclee941/sns/worker
+          command: ["bun", "src/runtime/scheduler.ts", "token-refresh"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-growth-collect
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-growth-collect
+spec:
+  # One pod with the fixed name sns-growth-collect-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-growth-collect
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-growth-collect
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-growth-collect
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 1560
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+      containers:
+        - name: scheduler
+          image: ghcr.io/jclee941/sns/worker
+          command: ["bun", "src/runtime/scheduler.ts", "growth"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+        # Read-only Partners reports under the same /state/growth.lock. Only this container gets the operator-created
+        # Secret `coupang-partners-api`; it is optional so a missing Secret blocks this job, never the growth container.
+        - name: deal-revenue
+          image: ghcr.io/jclee941/sns/worker
+          command: ["bun", "src/runtime/scheduler.ts", "deal-revenue"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          env:
+            # The same registered channel ID as sns-deal-collect (deploy/k3s/deal-collect.yaml): three channel reports per run.
+            - name: SNS_DEAL_CHANNEL_ID
+              value: demo001
+            - name: COUPANG_PARTNERS_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: coupang-partners-api
+                  key: COUPANG_PARTNERS_ACCESS_KEY
+                  optional: true
+            - name: COUPANG_PARTNERS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: coupang-partners-api
+                  key: COUPANG_PARTNERS_SECRET_KEY
+                  optional: true
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+---
+# Reads the content read-only and owns only its delivery ledger; it never sees runtime.env.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-report-activity
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-report-activity
+spec:
+  # One pod with the fixed name sns-report-activity-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-report-activity
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-report-activity
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-report-activity
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 240
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+      containers:
+        - name: scheduler
+          image: ghcr.io/jclee941/sns/worker
+          command: ["bun", "src/runtime/scheduler.ts", "activity-report"]
+          env:
+            - name: TZ
+              value: Asia/Seoul
+            - name: SNS_JOB_OUTCOMES_DIR
+              value: /data/scheduler-outcomes
+            - name: SNS_OPERATION_MODE
+              value: review
+            - name: SNS_ACTIVITY_REPORT_CONFIG
+              value: /run/config/activity-report/config.json
+            - name: SNS_ACTIVITY_TELEGRAM_PATH
+              value: /run/secrets/activity-telegram/config
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+              readOnly: true
+            # The shared receipt directory stays writable inside the otherwise read-only content mount.
+            - name: state
+              mountPath: /data/scheduler-outcomes
+              subPath: data/scheduler-outcomes
+            - name: state
+              mountPath: /state/activity-report
+              subPath: runtime/activity-report
+            - name: state
+              mountPath: /run/config/activity-report/config.json
+              subPath: config/activity-report.json
+              readOnly: true
+            - name: state
+              mountPath: /run/secrets/activity-telegram/config
+              subPath: secrets/activity-telegram
+              readOnly: true
+        # One daily performance message per KST day; its day ledger and flock live beside the activity ledger.
+        - name: performance
+          image: ghcr.io/jclee941/sns/worker
+          command: ["bun", "src/runtime/scheduler.ts", "performance-report"]
+          env:
+            - name: TZ
+              value: Asia/Seoul
+            - name: SNS_JOB_OUTCOMES_DIR
+              value: /data/scheduler-outcomes
+            - name: SNS_OPERATION_MODE
+              value: review
+            - name: SNS_PERFORMANCE_REPORT_CONFIG
+              value: /run/config/performance-report/config.json
+            - name: SNS_ACTIVITY_TELEGRAM_PATH
+              value: /run/secrets/activity-telegram/config
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+              readOnly: true
+            - name: state
+              mountPath: /state/activity-report
+              subPath: runtime/activity-report
+            - name: state
+              mountPath: /data/scheduler-outcomes
+              subPath: data/scheduler-outcomes
+            - name: state
+              mountPath: /run/config/performance-report/config.json
+              subPath: config/performance-report.json
+              readOnly: true
+            - name: state
+              mountPath: /run/secrets/activity-telegram/config
+              subPath: secrets/activity-telegram
+              readOnly: true
+        # Read-only failure watchdog over the shared outcomes and content. It sends only to the forum topic named in
+        # config/health.json (chatId/topicId), one reserved alert per incident in its own ledger; until that file
+        # exists every run is no_action. The config directory is mounted, not the file, so a missing file stays missing.
+        - name: health
+          image: ghcr.io/jclee941/sns/worker
+          command: ["bun", "src/runtime/scheduler.ts", "health"]
+          env:
+            - name: TZ
+              value: Asia/Seoul
+            - name: SNS_JOB_OUTCOMES_DIR
+              value: /data/scheduler-outcomes
+            - name: SNS_HEALTH_CONFIG
+              value: /run/config/sns/health.json
+            - name: SNS_HEALTH_TELEGRAM_PATH
+              value: /run/secrets/activity-telegram/config
+            # Optional outbound issue grant in the existing protected credential file; no inbound endpoint.
+            - name: SNS_ERROR_ISSUES_ENV_PATH
+              value: /run/secrets/activity-telegram/config
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+              readOnly: true
+            - name: state
+              mountPath: /data/scheduler-outcomes
+              subPath: data/scheduler-outcomes
+            - name: state
+              mountPath: /state/activity-report
+              subPath: runtime/activity-report
+            - name: state
+              mountPath: /run/config/sns
+              subPath: config
+              readOnly: true
+            - name: state
+              mountPath: /run/secrets/activity-telegram/config
+              subPath: secrets/activity-telegram
+              readOnly: true
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+---
+# Copies the browser's cookies into the protected web session under the publish lock. It reads the profile
+# on the same node as the browser (the cookie database is only coherent there) and has no network at all
+# (networkpolicy.yaml), as on the retired deployment.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-session-refresh
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-session-refresh
+spec:
+  # One pod with the fixed name sns-session-refresh-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-session-refresh
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-session-refresh
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-session-refresh
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The web-session-refresh job timeout (420 s) plus 60 s: a rollout drains a running copy instead of killing it.
+      terminationGracePeriodSeconds: 480
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+      containers:
+        - name: scheduler
+          image: ghcr.io/jclee941/sns/worker
+          command: ["bun", "src/runtime/scheduler.ts", "web-session-refresh"]
+          env:
+            - name: TZ
+              value: Asia/Seoul
+            - name: SNS_ENV_PATH
+              value: /state/runtime.env
+            - name: SNS_SESSION_BROWSER_PROFILE
+              value: /browser-profile
+            # Same receipt directory the reports and the watchdog read, not the stale runtime copy.
+            - name: SNS_JOB_OUTCOMES_DIR
+              value: /data/scheduler-outcomes
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /state
+              subPath: runtime
+            - name: state
+              mountPath: /data/scheduler-outcomes
+              subPath: data/scheduler-outcomes
+            - name: state
+              mountPath: /browser-profile
+              subPath: session-browser
+              readOnly: true
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state

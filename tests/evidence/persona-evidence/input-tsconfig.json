@@ -1,0 +1,4 @@
+{
+  "extends": "../../../tsconfig.json",
+  "include": ["./input*.ts", "../sns-forum-review/receiver.test.ts", "../sns-forum-review/immediate-approval.test.ts"]
+}

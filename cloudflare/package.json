@@ -1,0 +1,9 @@
+{
+  "name": "sns-cloudflare",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "typescript": "5.9.3"
+  }
+}

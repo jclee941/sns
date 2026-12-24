@@ -1,0 +1,8 @@
+./tests/evidence/card-news
+./tests/evidence/autonomous-photo
+./tests/evidence/action-adapter/action-adapter.test.ts
+./tests/evidence/action-adapter/control-observation.test.ts
+./tests/evidence/browser-login/browser-login.test.ts
+./tests/evidence/follow-back/follow-back-browser.test.ts
+./tests/evidence/reactor-returns/reactor-browser.test.ts
+./tests/evidence/reply-adapter/reply-adapter.test.ts

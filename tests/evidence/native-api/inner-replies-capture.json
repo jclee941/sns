@@ -1,0 +1,64 @@
+{
+  "capturedOn": "2026-11-14",
+  "source": "live owned session-browser tab through comments scheduler under /state/publish.lock",
+  "interaction": "Show replies beneath the last visible nested reply",
+  "endpoint": "/api/graphql",
+  "operation": "BarcelonaPostPageThreadViewSectionInlineExpansionQuery",
+  "doc_id": "28755673327464717",
+  "variables": {
+    "after": null,
+    "permalinkPostID": "synthetic-permalink-media-pk",
+    "postID": "synthetic-last-visible-nested-media-pk"
+  },
+  "providedVariables": "Provider __relay_internal__pv__ flags were present; supplied by the live Relay descriptor, omitted here.",
+  "observedAssociation": {
+    "initialPostsReplyLevels": [1, 2],
+    "initialPostsHasNextPage": true,
+    "initialPostsEndCursorWasNonNull": true,
+    "postIDMatchedInitialPostsIndex": 1,
+    "requestAfterMatchedInitialPostsEndCursor": false
+  },
+  "responsePath": "data.media.text_post_app_info.inline_expansion",
+  "response": {
+    "data": {
+      "media": {
+        "id": "synthetic-response-media-provider-id",
+        "text_post_app_info": {
+          "id": "synthetic-info-id",
+          "inline_expansion": {
+            "edges": [
+              {
+                "node": {
+                  "posts": {
+                    "edges": [
+                      {
+                        "node": {
+                          "pk": "synthetic-expanded-reply-pk",
+                          "id": "synthetic-expanded-reply-provider-id"
+                        }
+                      }
+                    ],
+                    "page_info": {
+                      "end_cursor": null,
+                      "has_next_page": false
+                    }
+                  }
+                }
+              }
+            ],
+            "page_info": {
+              "end_cursor": null,
+              "has_next_page": false
+            }
+          }
+        }
+      }
+    }
+  },
+  "limitations": [
+    "This is an initial inline expansion, not a captured non-null after continuation.",
+    "The observed response contained one edge, retained in full at the structural level.",
+    "The initial posts cursor is not the after value sent by the inline expansion request.",
+    "Do not use this capture as proof that initial posts.end_cursor can be sent as inline_expansion after."
+  ]
+}

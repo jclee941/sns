@@ -1,0 +1,29 @@
+# Exact test paths excluded from the host gate. A browser directory (suites-browser.txt) still runs whole inside the
+# built API image; only its files that need a browser are listed here.
+# Requires both digest-pinned Docker image environment variables; run as an opt-in packaging check.
+./tests/evidence/threads-mcp/packaging.test.ts
+# Launch a real Chrome (/usr/bin/google-chrome); the release runner has no browser.
+./tests/evidence/reactor-returns/reactor-browser.test.ts
+./tests/evidence/action-adapter/action-adapter.test.ts
+./tests/evidence/action-adapter/control-observation.test.ts
+./tests/evidence/browser-login/browser-login.test.ts
+./tests/evidence/follow-back/follow-back-browser.test.ts
+./tests/evidence/reply-adapter/reply-adapter.test.ts
+# Render through Bun.WebView's Chrome backend (measured 2026-11-29 with BUN_CHROME_PATH pointing nowhere); they run in the
+# API image with the rest of card-news.
+./tests/evidence/card-news/admission.test.ts
+./tests/evidence/card-news/background-fallback.test.ts
+./tests/evidence/card-news/content.test.ts
+./tests/evidence/card-news/deal-render.test.ts
+./tests/evidence/card-news/layout-fit.test.ts
+./tests/evidence/card-news/owner-copy-retry.test.ts
+./tests/evidence/card-news/owner-topic.test.ts
+./tests/evidence/card-news/pacing.test.ts
+./tests/evidence/card-news/paraphrase.test.ts
+./tests/evidence/card-news/photo-quality.test.ts
+./tests/evidence/card-news/photos.test.ts
+./tests/evidence/card-news/provider-failures.test.ts
+./tests/evidence/card-news/render.test.ts
+./tests/evidence/card-news/sample.test.ts
+# Loads the browser SDK through its fixture; the runner has none (it passed only on a workstation that has one).
+./tests/evidence/autonomous-photo/configure-path.test.ts

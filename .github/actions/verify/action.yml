@@ -1,0 +1,67 @@
+name: verify
+description: Pinned toolchain, install, Browser SDK, host regression suites, type check and image pin validation.
+inputs:
+  suites:
+    description: Run the host regression suites and type check ("false" only when the identical tree, release pin digests aside, already passed them)
+    default: "true"
+  ghcr_token:
+    description: Optional GHCR pull token for the private browser-worker SDK image on GitHub-hosted runners
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Pinned Bun 1.4.2
+      shell: bash
+      run: |
+        sh scripts/release/toolchain.sh "$RUNNER_TEMP/sns-toolchain"
+        echo "$RUNNER_TEMP/sns-toolchain" >> "$GITHUB_PATH"
+
+    - name: Type packages
+      shell: bash
+      run: bun install --frozen-lockfile
+
+    - name: Browser SDK from the pinned image
+      shell: bash
+      env:
+        GHCR_TOKEN: ${{ inputs.ghcr_token }}
+      run: |
+        if [ -n "$GHCR_TOKEN" ]; then
+          DOCKER_CONFIG=$(mktemp -d)
+          export DOCKER_CONFIG
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u jclee941 --password-stdin >/dev/null
+        fi
+        sh scripts/release/sdk.sh "$RUNNER_TEMP/sns-sdk"
+        echo "SNS_BROWSER_SDK_ROOT=$RUNNER_TEMP/sns-sdk" >> "$GITHUB_ENV"
+
+    # The runner has no browser. Files that drive one are listed in scripts/release/suites-excluded.txt; the
+    # directories in scripts/release/suites-browser.txt run whole later, inside the built API worker image (release.mjs).
+    - name: Regression suites and type check
+      if: inputs.suites != 'false'
+      shell: bash
+      run: |
+        bun install --frozen-lockfile --cwd tests/evidence/threads-mcp/interop
+        bun scripts/release/run-suites.mjs --log "$RUNNER_TEMP/sns-host-suites.log" &
+        suites_pid=$!
+        sh scripts/release/typecheck.sh > "$RUNNER_TEMP/sns-typecheck.log" 2>&1 &
+        tsc_pid=$!
+        suites_code=0
+        tsc_code=0
+        wait "$suites_pid" || suites_code=$?
+        wait "$tsc_pid" || tsc_code=$?
+        echo "=== Type check ==="
+        cat "$RUNNER_TEMP/sns-typecheck.log"
+        [ "$suites_code" -eq 0 ] && [ "$tsc_code" -eq 0 ]
+
+    - name: Summarize failing tests
+      if: failure()
+      shell: bash
+      run: |
+        if [ -f "$RUNNER_TEMP/sns-host-suites.log" ]; then
+          { echo '### Failing tests'; grep -E '^\(fail\)' "$RUNNER_TEMP/sns-host-suites.log" | sort -u | head -n 50; } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Validate deployment image pins
+      shell: bash
+      run: sh deploy/k3s/check-pins.sh

@@ -1,0 +1,89 @@
+# Self-hosted GitHub Actions runner for jclee941/sns, in the runtime namespace (owner order 2026-11-18:
+# one namespace). It is the only privileged pod here (host Docker socket for image builds); it mounts no
+# /state, /data or runtime Secret, and its ServiceAccount can only read pods and StatefulSets.
+# Secrets created by the operator outside Git (Argo CD never prunes them because Git does not track them):
+#   sns-runner-github-pat     key github_pat          (token that can mint repo runner tokens)
+#   sns-runner-registry-auth  key .dockerconfigjson   (docker auth for ghcr.io: builds pull, releases push)
+#   sns-registry-auth         key .dockerconfigjson   (pull auth for the private ghcr.io/jclee941 packages)
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sns-runner
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-runner
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-runner
+spec:
+  serviceName: sns-runner
+  # Two runners (owner 2026-11-21, "cicd 고도화" / "자동배포"): a release waiting for its rollout no longer holds the only runner,
+  # so PR CI starts at once. Argo CD ignores /spec/replicas, so the live count is scaled with kubectl.
+  replicas: 2
+  selector:
+    matchLabels: {app: sns-runner}
+  template:
+    metadata:
+      labels:
+        app: sns-runner
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-runner
+    spec:
+      serviceAccountName: sns-runner
+      automountServiceAccountToken: true
+      terminationGracePeriodSeconds: 60
+      imagePullSecrets: [{name: sns-registry-auth}]
+      containers:
+        - name: github-runner
+          image: ghcr.io/jclee941/youtube/github-runner:latest@sha256:79cee3b86a64480b6d9b7016c19e654d932e430837063c89f6e9db7f245353ee
+          env:
+            - {name: GITHUB_REPOSITORY, value: jclee941/sns}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            # The entrypoint registers with --replace, so the GitHub name must differ from any other live runner.
+            - {name: RUNNER_NAME, value: "k3s-$(POD_NAME)"}
+            - {name: RUNNER_LABELS, value: "self-hosted,sns,k3s,docker"}
+            - {name: GITHUB_PAT_FILE, value: /var/run/secrets/github-runner/github_pat}
+            - {name: TZ, value: Asia/Seoul}
+          securityContext: {privileged: true}
+          # The node's CPU and memory requests are fully allocated; request almost nothing, no limits.
+          volumeMounts:
+            - {name: work, mountPath: /actions-runner/_work}
+            - {name: docker-socket, mountPath: /var/run/docker.sock}
+            - {name: github-pat, mountPath: /var/run/secrets/github-runner, readOnly: true}
+            - {name: registry-auth, mountPath: /root/.docker/config.json, subPath: .dockerconfigjson, readOnly: true}
+      volumes:
+        - {name: work, emptyDir: {}}
+        - name: docker-socket
+          hostPath: {path: /var/run/docker.sock, type: Socket}
+        - name: github-pat
+          secret: {secretName: sns-runner-github-pat, defaultMode: 0400}
+        - name: registry-auth
+          secret: {secretName: sns-runner-registry-auth, defaultMode: 0400}
+---
+# Read-only view so a release can wait until its pinned digests run (scripts/release/rollout-wait.sh).
+# No Secrets, ConfigMaps, PersistentVolumeClaims, exec or write verbs.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sns-runner-rollout
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sns-runner-rollout
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sns-runner-rollout
+subjects:
+  - {kind: ServiceAccount, name: sns-runner, namespace: sns}

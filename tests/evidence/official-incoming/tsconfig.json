@@ -1,0 +1,5 @@
+{
+  "extends": "../../../tsconfig.json",
+  "include": ["./*.ts", "../incoming-comments/*.ts", "../threads-http/threads-http.test.ts"],
+  "exclude": []
+}

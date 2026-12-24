@@ -1,0 +1,67 @@
+{
+  "kind": "Request",
+  "params": {
+    "name": "useTHFollowMutationUnfollowMutation",
+    "id": "25812542025061756",
+    "operationKind": "mutation"
+  },
+  "operation": {
+    "argumentDefinitions": [
+      { "defaultValue": null, "kind": "LocalArgument", "name": "target_user_id" },
+      { "defaultValue": null, "kind": "LocalArgument", "name": "media_id_attribution" },
+      { "defaultValue": null, "kind": "LocalArgument", "name": "container_module" },
+      { "defaultValue": null, "kind": "LocalArgument", "name": "ranking_info_token" },
+      { "defaultValue": null, "kind": "LocalArgument", "name": "barcelona_source_quote_post_id" },
+      { "defaultValue": null, "kind": "LocalArgument", "name": "barcelona_source_reply_id" }
+    ],
+    "kind": "Operation",
+    "name": "useTHFollowMutationUnfollowMutation",
+    "selections": [
+      {
+        "alias": "data",
+        "args": [
+          { "kind": "Variable", "name": "barcelona_source_quote_post_id", "variableName": "barcelona_source_quote_post_id" },
+          { "kind": "Variable", "name": "barcelona_source_reply_id", "variableName": "barcelona_source_reply_id" },
+          { "kind": "Variable", "name": "container_module", "variableName": "container_module" },
+          { "kind": "Variable", "name": "media_id_attribution", "variableName": "media_id_attribution" },
+          { "kind": "Variable", "name": "ranking_info_token", "variableName": "ranking_info_token" },
+          { "kind": "Variable", "name": "user_id", "variableName": "target_user_id" }
+        ],
+        "concreteType": "XDTTextAppUnfollowUserResponse",
+        "kind": "LinkedField",
+        "name": "xdt_text_app_unfollow_user",
+        "plural": false,
+        "selections": [
+          {
+            "alias": null,
+            "args": null,
+            "concreteType": "XDTUserDict",
+            "kind": "LinkedField",
+            "name": "user",
+            "plural": false,
+            "selections": [
+              { "alias": null, "args": null, "kind": "ScalarField", "name": "follower_count", "storageKey": null },
+              {
+                "alias": null,
+                "args": null,
+                "concreteType": "XDTRelationshipInfoDict",
+                "kind": "LinkedField",
+                "name": "friendship_status",
+                "plural": false,
+                "selections": [
+                  { "alias": null, "args": null, "kind": "ScalarField", "name": "following", "storageKey": null },
+                  { "alias": null, "args": null, "kind": "ScalarField", "name": "outgoing_request", "storageKey": null },
+                  { "alias": null, "args": null, "kind": "ScalarField", "name": "text_post_app_pre_following", "storageKey": null }
+                ],
+                "storageKey": null
+              },
+              { "alias": null, "args": null, "kind": "ScalarField", "name": "id", "storageKey": null }
+            ],
+            "storageKey": null
+          }
+        ],
+        "storageKey": null
+      }
+    ]
+  }
+}

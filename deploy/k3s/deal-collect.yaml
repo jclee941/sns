@@ -1,0 +1,133 @@
+# Deal collection on the API image: discovery and the official Coupang Partners Open API.
+# It is no DevTools client; the browser-based Partners path is retired.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-deal-collect
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-deal-collect
+spec:
+  # One pod with the fixed name sns-deal-collect-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-deal-collect
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-deal-collect
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-deal-collect
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 1560
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+      containers:
+        - name: scheduler
+          image: ghcr.io/jclee941/sns/worker
+          command: ["bun", "src/runtime/scheduler.ts", "deal-collect"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          # Owner 2026-11-19 "k3s 시크릿에넣고 활용": the Partners API keys live only in the operator-created Secret
+          # `coupang-partners-api` (not in Git, never in runtime.env); the pod does not start without it.
+          env:
+            # Owner 2026-11-29 "분리 해줘 채널", 2026-11-30 "열린브라우저에서 해": the registered Partners channel ID that deal
+            # deeplinks carry. `demo001` is listed in the Partners dashboard's channel selector and had no click, order or
+            # commission in November 2026, so it holds only these links. Never an unregistered value: Coupang drops those
+            # links from settlement (2026-11-20 to 11-27, `sns-deal`).
+            - name: SNS_DEAL_CHANNEL_ID
+              value: demo001
+            - name: COUPANG_PARTNERS_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: coupang-partners-api
+                  key: COUPANG_PARTNERS_ACCESS_KEY
+            - name: COUPANG_PARTNERS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: coupang-partners-api
+                  key: COUPANG_PARTNERS_SECRET_KEY
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+            - name: tmp
+              mountPath: /tmp
+        # Owner 2026-11-21 ("게시10분전에"): rechecks Coupang's own prices for deals about to publish, with the same Secret.
+        - name: confirm
+          image: ghcr.io/jclee941/sns/worker
+          command: ["bun", "src/runtime/scheduler.ts", "deal-confirm"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          env:
+            - name: COUPANG_PARTNERS_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: coupang-partners-api
+                  key: COUPANG_PARTNERS_ACCESS_KEY
+            - name: COUPANG_PARTNERS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: coupang-partners-api
+                  key: COUPANG_PARTNERS_SECRET_KEY
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+        - name: tmp
+          emptyDir: {}

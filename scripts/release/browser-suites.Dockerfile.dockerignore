@@ -1,0 +1,12 @@
+# Only tracked project trees reach the test run: no Git data, packages, local state or scratch output.
+*
+!AGENTS.md
+!bun.lock
+!package.json
+!tsconfig.json
+!deploy
+!docker
+!docs
+!scripts
+!src
+!tests

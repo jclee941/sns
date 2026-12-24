@@ -1,0 +1,45 @@
+{
+  "run": "ulw-auto-20261028-063438",
+  "image": "registry.example.invalid/sns/worker@sha256:b22dd0d2f957e1e39a7b255c734440076fd167742d67718020abd92bba3b6708",
+  "publicActions": { "follow": 0, "like": 0, "repost": 2 },
+  "accounts": [
+    {
+      "persona": "eunji",
+      "namespace": "app",
+      "accountId": "10000000000000001",
+      "viewerId": "10000000001",
+      "postId": "18000000000000001",
+      "job": "sns-ulw-continue-eunji-20261028-063438",
+      "status": "succeeded",
+      "lock": "released",
+      "attemptedAt": 1793080488689,
+      "completedAt": 1793140963693,
+      "actions": { "follow": "already", "like": "done", "repost": "done" },
+      "freshProvider": { "following": true, "liked": true, "reposted": true },
+      "observedAt": "2026-10-27T22:44:20.747Z",
+      "originalReservationSha256BeforeAndAfter": "8f1dad78bcdc00bcb65ea02040b7b18b5cf6354f151d2c037bd7e4859f32b020",
+      "unrelatedHistorySha256BeforeAndAfter": "22c917105263767ae40a40acac6453253019bd8e9423138b2e902fdbaf4ec1e5",
+      "screenshot": "recovery-eunji.png",
+      "screenshotSha256": "ddff6c5f4357b205b5be13a77605cc739328e46aa3ac470ccb08aa70d683d547"
+    },
+    {
+      "persona": "jieun",
+      "namespace": "browser",
+      "accountId": "20000000002",
+      "viewerId": "20000000002",
+      "postId": "18000000000000002",
+      "job": "sns-ulw-continue-jieun-20261028-063438",
+      "status": "succeeded",
+      "lock": "released",
+      "attemptedAt": 1793107296213,
+      "completedAt": 1793141018518,
+      "actions": { "follow": "already", "like": "done", "repost": "done" },
+      "freshProvider": { "following": true, "liked": true, "reposted": true },
+      "observedAt": "2026-10-27T22:44:58.227Z",
+      "originalReservationSha256BeforeAndAfter": "efc3c2c8470d8ddd4895a9017c2d3bf121efdb81cc52d1e96f10570c7a23d241",
+      "unrelatedHistorySha256BeforeAndAfter": "2066b3523f2546bb62909db24de8b43e81dad79ca21e719d10e325e2114679e3",
+      "screenshot": "recovery-jieun.png",
+      "screenshotSha256": "237af075dc0dc6f7bbc5bc50efbde7a355b69942725ebfe9b33460ba3c687c4c"
+    }
+  ]
+}

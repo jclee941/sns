@@ -1,0 +1,59 @@
+name: autofix
+
+on:
+  workflow_call:
+    inputs:
+      issue_number:
+        required: true
+        type: number
+
+concurrency:
+  group: autofix-${{ inputs.issue_number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  fix:
+    # The runner re-reads and validates author, label, fingerprint, branches, PRs and reservations.
+    if: github.repository == 'jclee941/sns'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Pinned Bun 1.4.2
+        shell: bash
+        run: |
+          sh scripts/release/toolchain.sh "$RUNNER_TEMP/sns-toolchain"
+          echo "$RUNNER_TEMP/sns-toolchain" >> "$GITHUB_PATH"
+
+      - name: Log in to GHCR
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.SNS_GHCR_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u jclee941 --password-stdin >/dev/null
+
+      - name: One reserved fix attempt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          SNS_ERROR_ISSUES_LOGIN: ${{ vars.SNS_ERROR_ISSUES_LOGIN }}
+          CPA_API_KEY: ${{ secrets.CPA_API_KEY }}
+          CPA_BASE_URL: ${{ secrets.CPA_BASE_URL }}
+          # A separate fine-grained credential creates the branch/PR so required CI (verify) starts automatically.
+          SNS_AUTOFIX_TOKEN: ${{ secrets.SNS_AUTOFIX_TOKEN }}
+        run: bun src/runtime/error-issues-autofix-cli.ts
+
+      - name: Log out of GHCR
+        if: always()
+        shell: bash
+        run: docker logout ghcr.io >/dev/null 2>&1 || true

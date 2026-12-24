@@ -1,0 +1,38 @@
+# Credentials and mutable account configuration
+.env
+.env.*
+!.env.example
+*.env
+*.env.*
+*.pem
+*.key
+credentials/
+secrets/
+
+# Installed dependencies and generated tooling state
+node_modules/
+# Agent state stays local; tracked regression suites live in tests/evidence.
+.omo/
+coverage/
+dist/
+build/
+out/
+*.log
+
+# Persistent content, action journals and browser sessions
+/drafts/
+/media/
+/data/
+/state/
+/browser-profile/
+/chrome-profile/
+/runtime/
+/runtime.env
+/runtime.env.*
+/growth-*.json
+/engagement-*.json
+/reciprocity-*.json
+*.json.lock/
+*.tmp
+
+evals/promptfoo/results/

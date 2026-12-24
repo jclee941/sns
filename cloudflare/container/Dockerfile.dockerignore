@@ -1,0 +1,6 @@
+*
+!package.json
+!src/
+!src/**
+!cloudflare/container/
+!cloudflare/container/**

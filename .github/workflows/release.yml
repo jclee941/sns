@@ -1,0 +1,84 @@
+name: release
+
+# Manual build/verification for the GHCR base worker images consumed by Cloudflare Containers.
+# When "publish" is ticked, it pushes the images and commits the new digests.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Push the images and commit the digests (off builds and cold-verifies only)
+        type: boolean
+        default: false
+
+# One release at a time. A newer run waits for the running release and then runs its own.
+concurrency:
+  group: sns-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # A warm run takes minutes; a cold Docker cache first pulls the base and browser images from GHCR.
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/verify
+        with:
+          suites: "true"
+          ghcr_token: ${{ secrets.SNS_GHCR_TOKEN }}
+
+      - name: Log in to GHCR (push)
+        if: inputs.publish
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.SNS_GHCR_PUSH_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u jclee941 --password-stdin >/dev/null
+
+      - name: Log in to GHCR (pull)
+        if: ${{ !inputs.publish }}
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.SNS_GHCR_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u jclee941 --password-stdin >/dev/null
+
+      - name: Build, browser suites in the image, cold-verify, then publish when asked
+        id: images
+        env:
+          SNS_RELEASE_OUT: ${{ runner.temp }}/sns-release
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          if [ "$PUBLISH" = true ]; then
+            bun scripts/release/release.mjs --publish
+          else
+            bun scripts/release/release.mjs
+          fi
+
+      # The main ruleset requires a PR and the "verify" check; only deploy keys bypass it, so the digest commit is
+      # pushed with the write deploy key over SSH (port 443) instead of the workflow token.
+      - name: Pin the digests
+        id: pin
+        if: steps.images.outputs.worker != ''
+        env:
+          WORKER: ${{ steps.images.outputs.worker }}
+          RENDER_WORKER: ${{ steps.images.outputs.render_worker }}
+          BROWSER_WORKER: ${{ steps.images.outputs.browser_worker }}
+          PIN_DEPLOY_KEY: ${{ secrets.SNS_PIN_DEPLOY_KEY }}
+        run: |
+          # tee must not hide a failed pin.sh.
+          set -o pipefail
+          key="$RUNNER_TEMP/sns-pin-key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$PIN_DEPLOY_KEY" > "$key")
+          git remote set-url --push origin ssh://git@ssh.github.com:443/${{ github.repository }}.git
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          sh scripts/release/pin.sh --commit "$WORKER" "$BROWSER_WORKER" "$RENDER_WORKER" | tee "$RUNNER_TEMP/pin.out"
+
+      - name: Log out of GHCR
+        if: always()
+        shell: bash
+        run: docker logout ghcr.io >/dev/null 2>&1 || true

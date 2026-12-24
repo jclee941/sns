@@ -1,0 +1,122 @@
+# The one persistent logged-in browser. Same image and the same /profile path as the retired deployment container; the
+# profile directory is the retired deployment profile copied once, with Chromium stopped, and verified by hash.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-session-browser
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-session-browser
+spec:
+  # One pod with the fixed name sns-session-browser-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-session-browser
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-session-browser
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-session-browser
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/session-browser
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+      containers:
+        - name: browser
+          image: ghcr.io/jclee941/sns/session-browser
+          env:
+            - name: TZ
+              value: Asia/Seoul
+          ports:
+            - name: desktop
+              containerPort: 6080
+            - name: devtools
+              containerPort: 9223
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 3Gi
+          # Readiness only. A failed check takes the browser out of the Service; it never restarts Chromium.
+          readinessProbe:
+            exec:
+              command: ["/usr/local/bin/session-browser", "healthcheck"]
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /profile
+              subPath: session-browser
+            - name: dshm
+              mountPath: /dev/shm
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+        # Same 1 GiB shared memory the Compose service had.
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sns-session-browser
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-session-browser
+spec:
+  # Cluster-internal only: no NodePort for DevTools or the desktop.
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-session-browser
+  ports:
+    - name: desktop
+      port: 6080
+      targetPort: desktop
+    - name: devtools
+      port: 9223
+      targetPort: devtools

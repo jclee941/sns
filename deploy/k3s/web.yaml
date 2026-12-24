@@ -1,0 +1,133 @@
+# Public origin for sns.example.com: OAuth callback, webhook, /media/*, /media/once and the authenticated
+# /browser desktop proxy. The SNS tunnel connector (cloudflared.yaml) reaches it through the Service.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-web
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-web
+spec:
+  # One pod with the fixed name sns-web-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-web
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-web
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-web
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+      containers:
+        - name: web
+          image: ghcr.io/jclee941/sns/worker
+          command: ["bun", "src/integrations/threads-auth.ts"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          env:
+            - name: SNS_AUTH_HOST
+              value: 0.0.0.0
+            - name: SNS_AUTH_PORT
+              value: "8790"
+            # The desktop is reachable only through this server's authenticated /browser route.
+            - name: SNS_SESSION_DESKTOP_URL
+              value: http://sns-session-browser:6080
+          ports:
+            - name: http
+              containerPort: 8790
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+---
+# Compatibility ClusterIP Service until the Cloudflare tunnel ingress rule retargets to sns-web.
+apiVersion: v1
+kind: Service
+metadata:
+  name: threads-web
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-web
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-web
+  ports:
+    - name: http
+      port: 8790
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sns-web
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-web
+spec:
+  # LAN listener on 192.0.2.10:30790 (the /browser desktop) and the SNS tunnel's origin
+  # http://sns-web.sns.svc.cluster.local:8790. The node has no public interface.
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-web
+  ports:
+    - name: http
+      port: 8790
+      targetPort: http
+      nodePort: 30790

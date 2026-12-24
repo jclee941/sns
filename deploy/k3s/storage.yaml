@@ -1,0 +1,52 @@
+# Every byte of SNS state lives in one directory on the node's own disk (never NFS; preflight.sh refuses it):
+#
+#   /var/lib/sns-k3s/data             (mounted at /data)
+#   /var/lib/sns-k3s/runtime          (mounted at /state)
+#   /var/lib/sns-k3s/config
+#   /var/lib/sns-k3s/secrets
+#   /var/lib/sns-k3s/session-browser  (mounted at /profile)
+#   /var/lib/sns-k3s/seal             written last by the 2026-11-13 cutover
+# Pods mount only the sub-directories they need. A "local" volume fails to mount when the directory
+# is missing, so nothing can start on an empty state. Deleting these objects never deletes the directory.
+#
+# Not /var/lib/sns: that is the previous cluster deployment's data, kept as history and never mounted.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: sns-state
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  capacity:
+    storage: 20Gi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  volumeMode: Filesystem
+  claimRef:
+    namespace: sns
+    name: state
+  local:
+    path: /var/lib/sns-k3s
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: [k3s-node-1]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: state
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  accessModes: [ReadWriteOnce]
+  # Explicitly empty: the cluster has two default StorageClasses and neither may provision a fresh, empty volume.
+  storageClassName: ""
+  volumeName: sns-state
+  resources:
+    requests:
+      storage: 20Gi

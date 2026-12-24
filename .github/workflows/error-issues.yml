@@ -1,0 +1,56 @@
+name: error-issues
+
+on:
+  issues:
+    types: [opened, reopened]
+  # Recover events displaced from the concurrency group's pending slot, without retrying reserved work.
+  schedule:
+    - cron: "0 */6 * * *"
+
+concurrency:
+  group: error-issues
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  discover:
+    if: github.repository == 'jclee941/sns'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      issues: ${{ steps.pending.outputs.issues }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Pinned Bun 1.4.2
+        run: |
+          sh scripts/release/toolchain.sh "$RUNNER_TEMP/sns-toolchain"
+          echo "$RUNNER_TEMP/sns-toolchain" >> "$GITHUB_PATH"
+      - name: Discover unattempted managed issues through REST
+        id: pending
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          SNS_ERROR_ISSUES_LOGIN: ${{ vars.SNS_ERROR_ISSUES_LOGIN }}
+        run: |
+          issues=$(bun src/runtime/error-issues-autofix-cli.ts list)
+          echo "issues=$issues" >> "$GITHUB_OUTPUT"
+
+  autofix:
+    needs: discover
+    if: needs.discover.outputs.issues != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        issue: ${{ fromJSON(needs.discover.outputs.issues) }}
+    uses: ./.github/workflows/autofix.yml
+    with:
+      issue_number: ${{ matrix.issue }}
+    secrets: inherit

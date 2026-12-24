@@ -1,0 +1,392 @@
+# Owner-approved card news. The generator and the button poller keep their sanitized runtimes and never see
+# Threads credentials; the publisher has the credentialed runtime. All three share /data on one node-local
+# directory, so the publisher's file-event wake-up works exactly as it did on the retired deployment.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-review-generate
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-review-generate
+spec:
+  # One pod with the fixed name sns-review-generate-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-review-generate
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-review-generate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-review-generate
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The card-news job timeout (1800 s) plus 60 s, so a rollout drains a running generation instead of killing it
+      # and leaving its claim to expire. scripts/release/rollout-wait.sh waits longer than this.
+      terminationGracePeriodSeconds: 1860
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/render-worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+              # Same rule the retired deployment reconciler applied: the approval services run only while the owner's marker exists.
+              test -f /run/sns-locks/review-posts.enabled || { echo '{"event":"refused","reason":"review_posts_disabled"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              # /state is 0700 and owned by uid 1026: the seal marker check needs a permission bypass. The mounts are
+              # read-only, and DAC_OVERRIDE is the bypass the namespace's baseline pod-security level allows.
+              add: [DAC_OVERRIDE]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+            - name: state
+              mountPath: /run/sns-locks
+              subPath: runtime/locks
+              readOnly: true
+      containers:
+        - name: scheduler
+          image: ghcr.io/jclee941/sns/render-worker
+          command: ["bun","src/runtime/scheduler.ts","card-news"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          # Owner 2026-11-30 "openapi 공공데이터 활용해서 카드뉴스같은정보고도화해줘": the public data portal key for the data
+          # cards lives only in the operator-created Secret `data-go-kr-api` (not in Git, never in runtime.env). It is
+          # optional: without it the pod starts as before and a data card falls back to the news card.
+          env:
+            - name: DATA_GO_KR_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: data-go-kr-api
+                  key: DATA_GO_KR_SERVICE_KEY
+                  optional: true
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime/review-generation
+            # Read-only view of the lane marker: card-news-tick skips deal requests while the deal lane owns them.
+            - name: state
+              mountPath: /locks
+              subPath: runtime/locks
+              readOnly: true
+            - name: state
+              mountPath: /run/secrets/review-telegram/config
+              subPath: runtime/review-telegram.env
+              readOnly: true
+        # The 21:00-22:45 KST daily-life generator (owner 2026-11-19 "22시 일상"). It shares the card lock and route, and idles
+        # with no_action until the generator runtime file sets SNS_DAILY_LIFE=true.
+        - name: daily-life
+          image: ghcr.io/jclee941/sns/render-worker
+          command: ["bun","src/runtime/scheduler.ts","daily-life"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime/review-generation
+            - name: state
+              mountPath: /run/secrets/review-telegram/config
+              subPath: runtime/review-telegram.env
+              readOnly: true
+        - name: webtoon
+          image: ghcr.io/jclee941/sns/render-worker
+          command: ["bun","src/runtime/scheduler.ts","webtoon"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime/review-generation
+            - name: state
+              mountPath: /run/secrets/review-telegram/config
+              subPath: runtime/review-telegram.env
+              readOnly: true
+        - name: text-story
+          image: ghcr.io/jclee941/sns/render-worker
+          command: ["bun","src/runtime/scheduler.ts","text-story"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime/review-generation
+            - name: state
+              mountPath: /run/secrets/review-telegram/config
+              subPath: runtime/review-telegram.env
+              readOnly: true
+        # Second generation lane with its own lock (/locks/deal-generation.lock), so a long card run cannot hold a deal.
+        # It idles unless the operator creates runtime/locks/deal-generate.enabled; while that marker exists it drains
+        # the deal request queue with `review-cli.ts deal-tick` and card-news-tick leaves deals alone.
+        - name: deal
+          image: ghcr.io/jclee941/sns/render-worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /locks/deal-generate.enabled && exec bun src/runtime/scheduler.ts deal-generate
+              echo '{"event":"refused","job":"deal-generate","reason":"deal_lane_disabled"}'
+              # A bare `sleep` as PID 1 ignores SIGTERM and holds every rollout for the whole grace period.
+              trap 'exit 0' TERM INT
+              sleep infinity & wait
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime/review-generation
+            - name: state
+              mountPath: /locks
+              subPath: runtime/locks
+            - name: state
+              mountPath: /run/secrets/review-telegram/config
+              subPath: runtime/review-telegram.env
+              readOnly: true
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-review-buttons
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-review-buttons
+spec:
+  # One pod with the fixed name sns-review-buttons-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-review-buttons
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-review-buttons
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-review-buttons
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 180
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+              # Same rule the retired deployment reconciler applied: the approval services run only while the owner's marker exists.
+              test -f /run/sns-locks/review-posts.enabled || { echo '{"event":"refused","reason":"review_posts_disabled"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              # /state is 0700 and owned by uid 1026: the seal marker check needs a permission bypass. The mounts are
+              # read-only, and DAC_OVERRIDE is the bypass the namespace's baseline pod-security level allows.
+              add: [DAC_OVERRIDE]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+            - name: state
+              mountPath: /run/sns-locks
+              subPath: runtime/locks
+              readOnly: true
+      containers:
+        - name: buttons
+          image: ghcr.io/jclee941/sns/worker
+          command: ["bun","src/review/review-buttons-cli.ts","watch"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          env:
+            - name: SNS_THREADS_TRANSPORT
+              value: web-api
+            - name: SNS_REVIEW_BUTTONS_STATE
+              value: /state/review-buttons-sns-records-offset.json
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime/review-buttons
+            - name: state
+              mountPath: /run/secrets/review-telegram/config
+              subPath: runtime/review-telegram.env
+              readOnly: true
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: sns-review-publish
+  labels:
+    app.kubernetes.io/name: sns
+    app.kubernetes.io/component: sns-review-publish
+spec:
+  # One pod with the fixed name sns-review-publish-0; nothing resolves it by DNS, so serviceName names no headless Service.
+  serviceName: sns-review-publish
+  # Off in Git; Argo CD ignores this field. The operator starts the browser first, checks the login, then the rest,
+  # and never scales anything above 1.
+  replicas: 0
+  # Never two copies of one service: the old pod drains completely before its replacement is created. Parallel only
+  # lets a corrected template replace a pod that never became Ready; OrderedReady would wait for it forever.
+  podManagementPolicy: Parallel
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sns
+      app.kubernetes.io/component: sns-review-publish
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sns
+        app.kubernetes.io/component: sns-review-publish
+    spec:
+      # All state and every lock file live on this node's disk.
+      nodeSelector:
+        kubernetes.io/hostname: k3s-node-1
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 1560
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets: [{name: sns-registry-auth}]
+      initContainers:
+        - name: gate
+          image: ghcr.io/jclee941/sns/worker
+          command:
+            - /bin/sh
+            - -c
+            - |
+              test -f /run/sns-seal/cutover.sealed || { echo '{"event":"refused","reason":"state_not_sealed"}'; exit 78; }
+              # Same rule the retired deployment reconciler applied: the approval services run only while the owner's marker exists.
+              test -f /run/sns-locks/review-posts.enabled || { echo '{"event":"refused","reason":"review_posts_disabled"}'; exit 78; }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              # /state is 0700 and owned by uid 1026: the seal marker check needs a permission bypass. The mounts are
+              # read-only, and DAC_OVERRIDE is the bypass the namespace's baseline pod-security level allows.
+              add: [DAC_OVERRIDE]
+          volumeMounts:
+            - name: state
+              mountPath: /run/sns-seal
+              subPath: seal
+              readOnly: true
+            - name: state
+              mountPath: /run/sns-locks
+              subPath: runtime/locks
+              readOnly: true
+      containers:
+        - name: publisher
+          image: ghcr.io/jclee941/sns/worker
+          command: ["bun","src/review/approved-dispatch-cli.ts","watch"]
+          envFrom:
+            - configMapRef:
+                name: worker-env
+          env:
+            - name: SNS_THREADS_TRANSPORT
+              value: web-api
+          securityContext:
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: state
+              mountPath: /data
+              subPath: data
+            - name: state
+              mountPath: /state
+              subPath: runtime
+            - name: state
+              mountPath: /run/secrets/review-telegram/config
+              subPath: runtime/review-telegram.env
+              readOnly: true
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: state

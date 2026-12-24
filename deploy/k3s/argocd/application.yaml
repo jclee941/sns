@@ -1,0 +1,59 @@
+# Applied once by the operator (runbook step 2); Argo CD does not manage this file itself.
+# The repository credential is the operator-created Secret "repo-sns" in the argocd namespace; it is never in Git.
+#
+# One project and one Application: the SNS runtime and its release runner, all in namespace sns
+# (owner order 2026-11-18). The project can deploy only into that namespace.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: sns
+  namespace: argocd
+spec:
+  description: SNS runtime and release runner
+  sourceRepos:
+    - git@github.com:jclee941/sns.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: sns
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+    - group: ""
+      kind: PersistentVolume
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: sns
+  namespace: argocd
+  # No resources finalizer on purpose: deleting this Application must not delete running workers or volumes.
+  # No image-updater annotations on purpose: digests change only through Git.
+spec:
+  project: sns
+  source:
+    repoURL: git@github.com:jclee941/sns.git
+    targetRevision: main
+    path: deploy/k3s
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: sns
+  # Git says how a worker runs; the operator says whether it runs. Replicas stay 0 in Git and are never
+  # reconciled, so an emergency "scale to 0" sticks and an unrelated commit cannot start a job.
+  # Scaling the runner StatefulSet to 0 is the way to stop CI; it must stick too.
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
+    - group: apps
+      kind: StatefulSet
+      jsonPointers:
+        - /spec/replicas
+  syncPolicy:
+    automated:
+      # A worker removed from Git must stop here, not keep running.
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - RespectIgnoreDifferences=true
