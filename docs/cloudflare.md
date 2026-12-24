@@ -1,0 +1,69 @@
+# Cloudflare Containers 운영 가이드
+
+이 문서는 단일 VM Cloudflare Container + Durable Object(`SnsContainer`) + R2 V2 동기화 + 한국 상류 프록시 구성의 배포 및 운영 계약을 정리합니다.
+
+## 구성 요약
+
+- **Worker 이름**: `sns` (`cloudflare/wrangler.jsonc`)
+- **커스텀 도메인**: 추적되지 않는 로컬 파일 `cloudflare/wrangler.local.jsonc`(`cloudflare/.gitignore`에 등록됨)에만 `routes`를 선언해 배포합니다.
+- **내부 포트**: 컨테이너 HTTP 서비스는 `8790` 포트로 노출되며, `/_internal/*` 경로는 Worker에서 항상 `404`로 차단합니다.
+- **동작 모드**: `SNS_CF_MODE`가 `active`가 아니면 fail-closed `standby`로 기동해 Threads/Slack/스케줄러를 실행하지 않습니다.
+
+## 배포 절차
+
+1. `cloudflare/wrangler.jsonc`를 `cloudflare/wrangler.local.jsonc`로 복사하고 `routes`에 운영 도메인을 추가합니다.
+   ```jsonc
+   "routes": [
+     {
+       "pattern": "sns.example.invalid",
+       "custom_domain": true
+     }
+   ]
+   ```
+2. 아래 Worker 시크릿을 등록합니다(값은 저장소나 ConfigMap에 넣지 않습니다).
+   - **관리/모드**: `SNS_CF_ADMIN_TOKEN`, `SNS_CF_MODE` (`standby` | `active`)
+   - **R2 V2 상태 동기화**: `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_PREFIX`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`
+   - **상류 프록시(SOCKS5/HTTP)**: `SNS_UPSTREAM_PROXY_HOST`, `SNS_UPSTREAM_PROXY_SOCKS_PORT`, `SNS_UPSTREAM_PROXY_HTTP_PORT`, `SNS_UPSTREAM_PROXY_USER`, `SNS_UPSTREAM_PROXY_PASS`
+   - **외부 연동 키**: `COUPANG_PARTNERS_ACCESS_KEY`, `COUPANG_PARTNERS_SECRET_KEY`, `DATA_GO_KR_SERVICE_KEY`, `SNS_DEAL_CHANNEL_ID`
+   - **공개/런타임 설정**: `SNS_PUBLIC_BASE_URL`, `SNS_DEFAULT_LLM_BASE_URL`, `SNS_NO_PROXY_EXTRA`
+3. 배포 및 재기동:
+   ```bash
+   (cd cloudflare && bunx wrangler deploy --config wrangler.local.jsonc)
+   ```
+
+시크릿은 컨테이너 기동 시 `0600` 개별 파일(`/run/sns-cf-secrets/{proxy,r2,coupang,public-data,runtime-config}.env`)로 분리된 뒤 환경에서 `unset`됩니다. Chromium 프로세스는 `NO_PROXY`, `no_proxy`, `SNS_PUBLIC_BASE_URL`, `SNS_DEFAULT_LLM_BASE_URL`, `SNS_NO_PROXY_EXTRA` 및 외부 연동 시크릿을 상속하지 않습니다.
+
+## 페르소나 오버라이드 (`/state/personas.json`)
+
+기본 코드(`src/config/personas.ts`)에는 합성 기본값(`demo_acct`, `우리 동네`)만 포함됩니다. 운영 페르소나는 `/state/personas.json`(또는 `SNS_PERSONAS_FILE`, 권한 `0600`)에 작성해 R2 V2로 동기화합니다.
+
+```json
+{
+  "eunji": {
+    "username": "example_handle",
+    "weatherArea": "동네 이름",
+    "weatherPoint": { "latitude": 37.57, "longitude": 126.98 },
+    "cardNewsVoiceHint": "한 줄 힌트.",
+    "aliases": ["은지", "은지님"],
+    "life": [
+      { "id": "item-1", "area": "work", "text": "일상 설정", "scenes": ["scene-a"] }
+    ]
+  }
+}
+```
+
+- `eunji.username`은 앞선 `@` 제거·소문자화 후 `^[a-z0-9._]{1,30}$`를 통과해야 하며, 비객체 JSON이나 잘못된 핸들은 `PersonaConfigError("invalid_binding")`으로 즉시 중단합니다.
+- `jieun.username`은 항상 `null`로 고정되며 `eunji`와 교차 바인딩할 수 없습니다.
+
+## 관리 엔드포인트 (`Authorization: Bearer $SNS_CF_ADMIN_TOKEN`)
+
+| 엔드포인트 | 메서드 | 설명 |
+| --- | --- | --- |
+| `/_cf/status?deep=1` | `GET` | `diagnostics.stdout`에 Supervisor, 프록시, R2 V2, CDP, 뷰어 상태 출력 |
+| `/_cf/exec` | `POST` | `{ "argv": ["..."] }` 형식으로 컨테이너 명령 실행(출력 최대 1 MiB) |
+| `/_cf/flush` | `POST` | `active` 상태에서 현재 컨테이너 상태를 R2 V2로 즉시 flush |
+| `/_cf/restart` | `POST` | `SIGTERM` 전송(R2 flush 포함) 후 컨테이너 재기동 |
+
+## CI 참고
+
+퍼블릭 저장소의 PR 머지는 필수 체크 `verify`(`ubuntu-latest`)만 요구하며, `ai-review`는 참고용(advisory)입니다.
