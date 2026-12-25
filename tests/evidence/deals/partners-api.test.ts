@@ -464,12 +464,25 @@ test("partnersSearchKeyword strips unitless price/delivery parens and standalone
     hit.ports,
   )).toMatchObject({ productId: "9749343741", salePrice: 249_000 });
 
-  // An accessory sharing the monitor's model code must not match an electronics monitor row.
-  const accessory = { ...row("9749343742", "27GS75Q 전용 시력보호 필름"), price: 249_000 };
-  const miss = world([accessory], id => `${id}?itemId=100`);
-  expect(await partnersDealProduct(
-    { ...titleDeal("LG 울트라기어 27인치 모니터 27GS75Q"), source: "ruliweb", price: 249_000 },
-    miss.ports,
-  )).toBeNull();
-  expect(miss.drops.map(([, , reason]) => reason)).toEqual(["no_search_match"]);
+  // Accessories, spec codes (HEPA13/ATX3/OLED4K), different families/brands, non-electronics flavors, and color mismatches never match.
+  expect(extractModelCode("삼성 HEPA13 공기청정기")).toBeNull();
+  expect(extractModelCode("파워서플라이 ATX3.1 OLED4K QLED8K NVME4")).toBeNull();
+  for (const [postTitle, rowName, price] of [
+    ["LG 울트라기어 27인치 모니터 27GS75Q", "27GS75Q 전용 시력보호 필름", 249_000],
+    ["로지텍 G502 무선 마우스", "로지텍 G502 전용 충전 독", 79_000],
+    ["애플 아이패드 A2696 64GB", "아이패드 A2696 전용 무선 키보드 케이스", 450_000],
+    ["삼성 HEPA13 공기청정기", "샤오미 HEPA13 진공청소기", 199_000],
+    ["비비고 왕교자 CJ-2026 김치맛 1kg", "비비고 왕교자 CJ-2026 고기맛 1kg", 15_900],
+    ["삼성 갤럭시 버즈3 프로 화이트 SM-R630", "삼성 갤럭시 버즈3 프로 실버 SM-R630", 189_000],
+    ["삼성 갤럭시 버즈3 프로 2세대 SM-R630", "삼성 갤럭시 버즈3 프로 1세대 SM-R630", 189_000],
+    ["로지텍 G502 무선 마우스", "로지텍 G502 유선 마우스", 79_000],
+    ["샤오미 스마트 체중계 S400", "샤오미 스마트 전등 S400", 29_000],
+  ] as const) {
+    const miss = world([{ ...row("9749343742", rowName), price }], id => `${id}?itemId=100`);
+    expect(await partnersDealProduct(
+      { ...titleDeal(postTitle), source: "ruliweb", price },
+      miss.ports,
+    )).toBeNull();
+    expect(miss.drops.map(([, , reason]) => reason)).toEqual(["no_search_match"]);
+  }
 });

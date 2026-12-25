@@ -3,9 +3,9 @@ import type { CoupangPartnersApi, PartnersGoldboxProduct, PartnersSearchProduct 
 import { resolveDealUrl } from "./deal-algumon";
 import type { DealFetch, DiscoveredDeal } from "./deal-algumon";
 import { dealExpandedTitleMatch, dealOptionMatch } from "./deal-title-options";
-import { affiliateUrlValid, canonicalCoupangUrl, coupangIdentity, DealError, dealCommunityValid, dealImageUrlValid,
-  dealPriceTolerance, dealProductValid, historicalLowLabel, isDirectDealBoard, isElectronicsDealTitle,
-  matchesCoupangIdentity } from "./deal-source";
+import { affiliateUrlValid, canonicalCoupangUrl, coupangIdentity, DealError, dealCommunityValid, dealElectronicsBrand,
+  dealImageUrlValid, dealPriceTolerance, dealProductFamily, dealProductValid, historicalLowLabel, isDirectDealBoard,
+  isElectronicsDealTitle, matchesCoupangIdentity } from "./deal-source";
 import type { CoupangIdentity, DealDrop, DealDropStage, DealProduct } from "./deal-source";
 
 export interface PartnersDealPorts {
@@ -39,7 +39,7 @@ export function partnersSearchKeyword(raw: string): string {
   return cleaned && (!/\p{L}/u.test(normalized) || /\p{L}/u.test(cleaned)) ? cleaned : normalized;
 }
 const NON_MODEL_CODE =
-  /^(?:\d+(?:\.\d+)?(?:g|kg|mg|ml|l|cl|dl|mm|cm|m|gb|tb|mb|kb|hz|khz|mhz|ghz|mah|wh|w|v|a|p|k|in|inch|oz|lb|iu|kcal|cal|ea|pcs|fps|dpi|db|rpm|lm|h|hr|min|ms|s|d)|\d+(?:\.\d+)?x\d+(?:\.\d+)?|(?:usb|pd|ddr|gen|pcie|bt|wi-?fi|hdmi|dp|type|cat|ver|ip|ipx|hdr|spf|qc|m|v)\d+[\w-]*|\d+in\d+|pd\d+w)$/iu;
+  /^(?:\d+(?:\.\d+)?(?:g|kg|mg|ml|l|cl|dl|mm|cm|m|gb|tb|mb|kb|hz|khz|mhz|ghz|mah|wh|w|v|a|p|k|in|inch|oz|lb|iu|kcal|cal|ea|pcs|fps|dpi|db|rpm|lm|h|hr|min|ms|s|d)|\d+(?:\.\d+)?x\d+(?:\.\d+)?|(?:usb|pd|ddr|gen|pcie|bt|wi-?fi|hdmi|dp|type|cat|ver|ip|ipx|hdr|spf|qc|hepa|atx|nvme|sata|gan|thunderbolt|m|v)\d+[\w-]*|(?:oled|qled|uhd|fhd|qhd)\d+k?|\d+in\d+|pd\d+w)$/iu;
 /** Extracts the most specific alphanumeric model code (e.g. `27U421A`, `CB-SCC101`, `SN7100`) while ignoring pure specs/units. */
 export function extractModelCode(title: string): string | null {
   const matches = title.normalize("NFKC").match(/(?<![a-z0-9])[a-z0-9]+(?:-[a-z0-9]+)*(?![a-z0-9])/giu) ?? [];
@@ -108,6 +108,35 @@ const hasHangulVariantConflict = (titleBase: string, rowBase: string): boolean =
   const rowHangul = [...titleWords(rowBase)].filter(w => /\p{Script=Hangul}/u.test(w));
   return titleHangul.some(w => !isCharSubseq(w, rowCompact)) && rowHangul.some(w => !isCharSubseq(w, titleCompact));
 };
+const ELECTRONICS_ACCESSORY_CUE = /전용|호환|케이스|필름|커버|파우치|충전\s*독|거치대|보호|스트랩|밴드|받침대|리시버|수신기|마우스\s*패드|키캡|이어팁|이어패드|대체품|\bcompatible\b/iu;
+const VARIANT_TOKEN_ALIAS: ReadonlyMap<string, string> = new Map([
+  ["white", "화이트"], ["black", "블랙"], ["silver", "실버"], ["gray", "그레이"], ["grey", "그레이"],
+  ["navy", "네이비"], ["pink", "핑크"], ["blue", "블루"], ["green", "그린"], ["purple", "퍼플"],
+  ["red", "레드"], ["gold", "골드"], ["beige", "베이지"],
+  ["ultra", "울트라"], ["pro", "프로"], ["max", "맥스"], ["plus", "플러스"], ["mini", "미니"],
+  ["lite", "라이트"], ["air", "에어"], ["wi-fi", "와이파이"], ["wifi", "와이파이"], ["cellular", "셀룰러"],
+]);
+const ELECTRONICS_VARIANT_GROUPS: readonly RegExp[] = [
+  /화이트|블랙|실버|그레이|그라파이트|티타늄|네이비|핑크|블루|그린|퍼플|레드|골드|베이지|크림|미드나잇|스타라이트|민트|옐로우|오렌지|브라운|차콜|아이보리|(?<![a-z])(?:white|black|silver|gray|grey|navy|pink|blue|green|purple|red|gold|beige)(?![a-z])/giu,
+  /울트라|프로|맥스|플러스|미니|라이트|에어|에센셜|(?<![a-z])(?:ultra|pro|max|plus|mini|lite|air)(?![a-z])/giu,
+  /유선|무선|셀룰러|와이파이|(?<![a-z])(?:wi-?fi|cellular|lte)(?![a-z])/giu,
+  /적축|청축|갈축|흑축|저소음|광축/giu,
+  /\d+\s*세대/giu,
+  /(?<![a-z0-9])\d+\s*(?:gb|tb)(?![a-z0-9])/giu,
+];
+const hasElectronicsVariantConflict = (title: string, rowName: string): boolean => {
+  const normA = title.normalize("NFKC").toLowerCase(), normB = rowName.normalize("NFKC").toLowerCase();
+  const extract = (text: string, pattern: RegExp) => new Set(
+    (text.match(pattern) ?? []).map(token => {
+      const compact = token.replace(/\s+/gu, "");
+      return VARIANT_TOKEN_ALIAS.get(compact) ?? compact;
+    }),
+  );
+  return ELECTRONICS_VARIANT_GROUPS.some(pattern => {
+    const a = extract(normA, pattern), b = extract(normB, pattern);
+    return a.size > 0 && b.size > 0 && (a.size !== b.size || [...a].some(token => !b.has(token)));
+  });
+};
 function rankTitleMatches(rows: readonly PartnersSearchProduct[], deal: DiscoveredDeal): PartnersSearchProduct[] {
   const sourceImage = deal.imageUrl && thumbnail(deal.imageUrl);
   const title = deal.title;
@@ -115,16 +144,29 @@ function rankTitleMatches(rows: readonly PartnersSearchProduct[], deal: Discover
   const titleBaseWords = [...titleWords(titleBase)].filter(w => [...w].length >= 2);
   const titleModelCode = extractModelCode(title)?.toLowerCase();
   const titleElectronic = isElectronicsDealTitle(title);
+  const titleAccessory = ELECTRONICS_ACCESSORY_CUE.test(title);
+  const titleFamily = dealProductFamily({ name: title });
+  const titleBrand = titleElectronic ? dealElectronicsBrand({ name: title }) : null;
+  const titleNonCodeWords = titleModelCode === undefined ? [] : titleBaseWords.filter(w => w !== titleModelCode);
   return rows.map((row, index) => {
     const similarity = titleSimilarity(row.name, title);
     const priceMatch = samePostedPrice(deal, row.price);
     const rowBase = stripPackForMatch(row.name);
     const hangulConflict = hasHangulVariantConflict(titleBase, rowBase);
-    const modelCodeMatch = priceMatch && titleModelCode !== undefined &&
-      extractModelCode(row.name)?.toLowerCase() === titleModelCode &&
-      titleElectronic === isElectronicsDealTitle(row.name);
-    const baseMatch = priceMatch && titleWords(rowBase).size >= 2 && titleSimilarity(rowBase, titleBase) >= SAME_TITLE;
     const rowCompact = priceMatch ? compactTokenText(rowBase) : "";
+    const rowElectronic = titleElectronic && isElectronicsDealTitle(row.name);
+    const rowFamily = rowElectronic ? dealProductFamily({ name: row.name }) : null;
+    const rowBrand = rowElectronic ? dealElectronicsBrand({ name: row.name }) : null;
+    const sharedCore = (titleBrand !== null && titleBrand === rowBrand) ||
+      titleNonCodeWords.some(w => rowCompact.includes(w));
+    const modelCodeMatch = priceMatch && titleElectronic && rowElectronic &&
+      titleModelCode !== undefined && extractModelCode(row.name)?.toLowerCase() === titleModelCode &&
+      titleAccessory === ELECTRONICS_ACCESSORY_CUE.test(row.name) &&
+      titleFamily !== null && titleFamily === rowFamily &&
+      (titleBrand === null || rowBrand === null || titleBrand === rowBrand) &&
+      sharedCore &&
+      !hasElectronicsVariantConflict(title, row.name);
+    const baseMatch = priceMatch && titleWords(rowBase).size >= 2 && titleSimilarity(rowBase, titleBase) >= SAME_TITLE;
     const hitCount = priceMatch ? titleBaseWords.filter(w => rowCompact.includes(w)).length : 0;
     const compactMatch = priceMatch && titleBaseWords.length >= 3 && hitCount / titleBaseWords.length >= 0.75;
     return { row, index, similarity, priceMatch, hangulConflict, modelCodeMatch, baseMatch, compactMatch,
