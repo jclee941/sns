@@ -478,11 +478,14 @@ test("partnersSearchKeyword strips unitless price/delivery parens and standalone
     ["로지텍 G502 무선 마우스", "로지텍 G502 유선 마우스", 79_000],
     ["샤오미 스마트 체중계 S400", "샤오미 스마트 전등 S400", 29_000],
     ["LG 울트라기어 27인치 모니터 27GS75Q", "LG전자 27GS75Q 리퍼 QHD IPS 모니터", 249_000],
+    ["LG 울트라기어 27인치 모니터 27GS75Q", "LG전자 27GS75Q 공식리퍼 QHD 모니터", 249_000],
+    ["LG 울트라기어 27인치 모니터 27GS75Q", "LG전자 27GS75Q 매장전시품 QHD 모니터", 249_000],
     ["LG 울트라기어 27인치 모니터 27GS75Q", "LG전자 27GS75Q 전시상품 QHD 모니터", 249_000],
     ["LG 울트라기어 27인치 모니터 27GS75Q", "LG전자 27GS75Q 반품상품 QHD 모니터", 249_000],
     ["LG 울트라기어 27인치 모니터 27GS75Q", "LG전자 27GS75Q B급 QHD 모니터", 249_000],
     ["LG 울트라기어 27인치 모니터 27GS75Q", "LG전자 27GS75Q 벽걸이 QHD 모니터", 249_000],
     ["삼성전자 990 PRO NVMe SSD MZ-V9P2T0", "삼성전자 990 PRO NVMe SSD MZ-V9P2T0 벌크", 219_000],
+    ["삼성전자 990 PRO NVMe SSD MZ-V9P2T0", "삼성전자 990 PRO NVMe SSD MZ-V9P2T0 미국직구", 219_000],
   ] as const) {
     const miss = world([{ ...row("9749343742", rowName), price }], id => `${id}?itemId=100`);
     expect(await partnersDealProduct(
@@ -492,11 +495,12 @@ test("partnersSearchKeyword strips unitless price/delivery parens and standalone
     expect(miss.drops.map(([, , reason]) => reason)).toEqual(["no_search_match"]);
   }
 
-  // Ordinary substrings (충전시, 무료반품, USB급) and normalized aliases (직구/해외직구) do not false-positive.
+  // Ordinary substrings (충전시, 무료반품, RGB급) and normalized aliases (미국직구/해외직구, 반품리퍼/리퍼) do not false-positive.
   for (const [postTitle, rowName, price] of [
     ["LG 울트라기어 27인치 모니터 27GS75Q 무료반품", "LG전자 27GS75Q 68.5cm QHD IPS 게이밍모니터", 249_000],
     ["로지텍 G502 무선 마우스 충전시 LED", "로지텍 G502 LIGHTSPEED 무선 마우스 RGB급 조명", 79_000],
-    ["삼성전자 990 PRO NVMe SSD MZ-V9P2T0 직구", "삼성전자 990 PRO NVMe SSD MZ-V9P2T0 해외직구", 219_000],
+    ["삼성전자 990 PRO NVMe SSD MZ-V9P2T0 미국직구", "삼성전자 990 PRO NVMe SSD MZ-V9P2T0 해외직구", 219_000],
+    ["LG 울트라기어 27인치 모니터 27GS75Q 반품리퍼", "LG전자 27GS75Q 리퍼 QHD IPS 모니터", 249_000],
   ] as const) {
     const ok = world([{ ...row("9749343743", rowName), price }], id => `${id}?itemId=100`);
     expect(await partnersDealProduct(
