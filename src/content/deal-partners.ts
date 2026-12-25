@@ -4,7 +4,8 @@ import { resolveDealUrl } from "./deal-algumon";
 import type { DealFetch, DiscoveredDeal } from "./deal-algumon";
 import { dealExpandedTitleMatch, dealOptionMatch } from "./deal-title-options";
 import { affiliateUrlValid, canonicalCoupangUrl, coupangIdentity, DealError, dealCommunityValid, dealImageUrlValid,
-  dealPriceTolerance, dealProductValid, historicalLowLabel, isDirectDealBoard, matchesCoupangIdentity } from "./deal-source";
+  dealPriceTolerance, dealProductValid, historicalLowLabel, isDirectDealBoard, isElectronicsDealTitle,
+  matchesCoupangIdentity } from "./deal-source";
 import type { CoupangIdentity, DealDrop, DealDropStage, DealProduct } from "./deal-source";
 
 export interface PartnersDealPorts {
@@ -23,13 +24,15 @@ export function partnersSearchKeyword(raw: string): string {
   const normalized = raw.normalize("NFKC").replace(/\s+/gu, " ").trim();
   const cleaned = normalized
     .replace(/\[[^\]]{1,24}\]/gu, " ")
-    .replace(/\(\s*(?:최종가|체감가|할인가|쿠폰가|카드가|와우가|최대혜택가|정가|최저가|역대가|무배|무료배송|와우)[^)]{0,32}\)/gu, " ")
+    .replace(/\(\s*(?:최종가|체감가|할인가|쿠폰가|카드가|와우가|최대혜택가|정가|최저가|역대가|무배|무료배송|와우|카드\s*할인|카할|쿠폰\s*할인|쿠폰\s*적용|즉시\s*할인|로켓\s*와우|로켓\s*직구|로켓\s*프레시)[^)]{0,32}\)/gu, " ")
     .replace(/\(\s*[\d,.]+\s*(?:만\s*\d[\d,.]*\s*천?|만|천)?\s*원(?:\s*[/·,|]\s*[^)]{0,28})?\)/gu, " ")
+    .replace(/\(\s*[\d,]{4,10}\s*[/·,|]\s*[^)]{0,28}\)/gu, " ")
     .replace(/\(\s*(?:무료\s*배송|무배|와우\s*무배|로켓\s*배송)[^)]{0,24}\)/gu, " ")
     .replace(/\(\s*[^\d()]{1,24}\s*\)/gu, " ")
     .replace(/(?:^|\s)(?:쿠팡\s*캐시|캐시\s*적립|포인트\s*적립|네이버\s*포인트|카드\s*캐시백|즉시\s*캐시백|캐시백)(?:\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:만|천)?\s*원?)?(?=$|\s)/gu, " ")
-    .replace(/(?:^|\s)(?:한박스|1박스|무료\s*배송|무배|와우\s*무배|와우\s*할인가|와우\s*할인|와우\s*적용|와우\s*가|와우\s*전용|로켓\s*와우|로켓\s*배송|로켓\s*프레시|로켓\s*직구|무료\s*반품|카드\s*할인|카드\s*적용|카드\s*즉시할인|즉시\s*할인|카할|네페|네이버\s*페이|토스\s*페이|카카오\s*페이|삼성\s*카드|국민\s*카드|신한\s*카드|현대\s*카드|롯데\s*카드|우리\s*카드|하나\s*카드|농협\s*카드|비씨\s*카드|체크\s*카드|적립|사은품|증정|최대\s*혜택가|체감가|쿠폰가|쿠폰\s*적용|쿠폰\s*할인|해외\s*직구|직구|최종가|할인가|역대가|역대\s*최저가|최저가|초특가|단독\s*특가|한정\s*특가|오늘만\s*특가|재고\s*할인|연말\s*특가|깜짝\s*특가|핫딜|특가)(?=$|\s)/gu, " ")
-    .replace(/(?<=\d(?:\s*(?:g|kg|mg|ml|l|cm|mm|m|개|입|개입|매|매입|팩|롤|봉|캔|병|p))?)\s*[x×]\s*(?=\d)/giu, " ")
+    .replace(/(?:^|\s)(?:\d{1,3}(?:,\d{3})+|\d{4,8})\s*원(?=$|\s)/gu, " ")
+    .replace(/(?:^|\s)(?:한박스|1박스|무료\s*배송|배송비\s*무료|무배|와우\s*무배|로켓\s*무배|와우\s*할인가|와우\s*할인|와우\s*적용|와우\s*회원|와우\s*특가|와우\s*쿠폰|와우\s*가|와우\s*전용|로켓\s*와우|로켓\s*배송|로켓\s*프레시|로켓\s*직구|무료\s*반품|카드\s*할인|카드\s*적용|카드\s*즉시할인|카드\s*가|즉시\s*할인가|즉시\s*할인|카할|네페|네이버\s*페이|토스\s*페이|카카오\s*페이|삼성\s*카드|국민\s*카드|신한\s*카드|현대\s*카드|롯데\s*카드|우리\s*카드|하나\s*카드|농협\s*카드|비씨\s*카드|체크\s*카드|적립|사은품|증정|최대\s*혜택가|체감가|쿠폰가|쿠폰\s*적용|쿠폰\s*할인|해외\s*직구|직구|최종가|할인가|역대가|역대\s*최저가|최저가|초특가|단독\s*특가|한정\s*특가|오늘만\s*특가|재고\s*할인|연말\s*특가|깜짝\s*특가|핫딜|특가)(?=$|\s)/gu, " ")
+    .replace(/(?<=\d\s*(?:g|kg|mg|ml|l|cm|mm|m|개|입|개입|매|매입|팩|롤|봉|캔|병|p))\s*[x×]\s*(?=\d)|(?<=(?<![a-z0-9])\d+)(?:\s+x\s+|\s*×\s*|x(?=\d))(?=\d)/giu, " ")
     .replace(/[,+/]/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
@@ -110,23 +113,29 @@ function rankTitleMatches(rows: readonly PartnersSearchProduct[], deal: Discover
   const title = deal.title;
   const titleBase = stripPackForMatch(title);
   const titleBaseWords = [...titleWords(titleBase)].filter(w => [...w].length >= 2);
+  const titleModelCode = extractModelCode(title)?.toLowerCase();
+  const titleElectronic = isElectronicsDealTitle(title);
   return rows.map((row, index) => {
     const similarity = titleSimilarity(row.name, title);
     const priceMatch = samePostedPrice(deal, row.price);
     const rowBase = stripPackForMatch(row.name);
     const hangulConflict = hasHangulVariantConflict(titleBase, rowBase);
+    const modelCodeMatch = priceMatch && titleModelCode !== undefined &&
+      extractModelCode(row.name)?.toLowerCase() === titleModelCode &&
+      titleElectronic === isElectronicsDealTitle(row.name);
     const baseMatch = priceMatch && titleWords(rowBase).size >= 2 && titleSimilarity(rowBase, titleBase) >= SAME_TITLE;
     const rowCompact = priceMatch ? compactTokenText(rowBase) : "";
     const hitCount = priceMatch ? titleBaseWords.filter(w => rowCompact.includes(w)).length : 0;
     const compactMatch = priceMatch && titleBaseWords.length >= 3 && hitCount / titleBaseWords.length >= 0.75;
-    return { row, index, similarity, priceMatch, hangulConflict, baseMatch, compactMatch,
+    return { row, index, similarity, priceMatch, hangulConflict, modelCodeMatch, baseMatch, compactMatch,
       distance: deal.price === null ? 0 : Math.abs(row.price - deal.price),
       sameImage: Number(Boolean(sourceImage && sourceImage === thumbnail(row.imageUrl))) };
   })
-    .filter(entry => !entry.hangulConflict && (entry.similarity >= SAME_TITLE || entry.priceMatch &&
-      (entry.similarity >= SAME_TITLE_AT_SAME_PRICE || dealExpandedTitleMatch(title, entry.row.name) || entry.baseMatch || entry.compactMatch)))
-    .sort((a, b) => b.similarity - a.similarity || Number(b.baseMatch) - Number(a.baseMatch) ||
-      Number(b.compactMatch) - Number(a.compactMatch) || a.distance - b.distance || b.sameImage - a.sameImage || a.index - b.index)
+    .filter(entry => entry.modelCodeMatch || (!entry.hangulConflict && (entry.similarity >= SAME_TITLE || entry.priceMatch &&
+      (entry.similarity >= SAME_TITLE_AT_SAME_PRICE || dealExpandedTitleMatch(title, entry.row.name) || entry.baseMatch || entry.compactMatch))))
+    .sort((a, b) => b.similarity - a.similarity || Number(b.modelCodeMatch) - Number(a.modelCodeMatch) ||
+      Number(b.baseMatch) - Number(a.baseMatch) || Number(b.compactMatch) - Number(a.compactMatch) ||
+      a.distance - b.distance || b.sameImage - a.sameImage || a.index - b.index)
     .map(({ row }) => row);
 }
 async function resolvePartnersImage(input: unknown, fetcher: DealFetch): Promise<string | null> {

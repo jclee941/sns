@@ -130,9 +130,9 @@ test("cited Ruliweb deals ask the cleaned title first, try the numeric productId
   expect(byId.searched).toEqual(["계란과자 45g 5개", "6994523654"]);
 });
 
-test("runDealCollect skips non-essentials and recently used items before spending search budget, and checks 15k-50k deals first", async () => {
+test("runDealCollect skips non-essentials, under-floor and recently used items before spending search budget, and checks essentials before snacks", async () => {
   const dataDir = await temporary(), store = createNormalPostStore(dataDir, ACCOUNT.id);
-  const old = batch(ACCOUNT.id, { products: [product("777", { name: "이미 올린 생필품" })] });
+  const old = batch(ACCOUNT.id, { products: [product("777", { name: "이미 올린 생필품", salePrice: 16_000 })] });
   expect(await store.lock()).toBe(true);
   try {
     await store.save({
@@ -148,7 +148,7 @@ test("runDealCollect skips non-essentials and recently used items before spendin
     search: async keyword => {
       searches.push(keyword);
       if (sent++ >= 1) throw new PartnersApiError("partners_search_budget");
-      return [{ productId: "888", itemId: "100", price: 16000, name: "유한락스 멀티액션 세정제",
+      return [{ productId: "888", itemId: "100", price: 16000, name: "유한락스 멀티액션 세정제 1L 2개",
         imageUrl: "https://thumbnail.coupangcdn.com/888.jpg" }];
     },
     deeplink: async () => "https://link.coupang.com/a/888",
@@ -157,10 +157,10 @@ test("runDealCollect skips non-essentials and recently used items before spendin
     `<div class="deal-feed-card"><h3 class="deal-card-title"><a href="${href}"><span class="deal-title-text">${title}</span></a></h3><span class="deal-price-amount">${price.toLocaleString("en-US")}원</span></div>`;
   const html = [
     card("강아지 사료 5kg", 25000, "https://www.algumon.com/n/d/1?v=a"),
-    card("이미 올린 생필품", 12000, "https://www.algumon.com/n/d/2?v=a"),
-    card("해태제과 계란과자", 12000, "https://www.algumon.com/n/d/3?v=a"),
-    card("초저가 생수 6입", 3500, "https://www.algumon.com/n/d/5?v=a"),
-    card("유한락스 멀티액션 세정제", 16000, "https://www.algumon.com/n/d/4?v=a"),
+    card("이미 올린 생필품", 16000, "https://www.algumon.com/n/d/2?v=a"),
+    card("해태제과 계란과자 45g 20개", 16000, "https://www.algumon.com/n/d/3?v=a"),
+    card("초저가 생수 6입", 14900, "https://www.algumon.com/n/d/5?v=a"),
+    card("유한락스 멀티액션 세정제 1L 2개", 16000, "https://www.algumon.com/n/d/4?v=a"),
   ].join("");
 
   const result = await runDealCollect(["run"], {
@@ -183,7 +183,7 @@ test("runDealCollect skips non-essentials and recently used items before spendin
       "algumon/partners_search/partners_search_budget": 1,
     },
   });
-  expect(searches).toEqual(["유한락스 멀티액션 세정제", "해태제과 계란과자"]);
+  expect(searches).toEqual(["유한락스 멀티액션 세정제 1L 2개", "해태제과 계란과자 45g 20개"]);
 });
 
 test("selectDealProducts ranks mass-market essentials and bulk before 15k-150k electronics, and never judges a Lowchart saving", () => {
@@ -192,14 +192,15 @@ test("selectDealProducts ranks mass-market essentials and bulk before 15k-150k e
   const electronics = product("3", { name: "소니 무선 이어폰", salePrice: 60000 });
   const bulk = product("4", { name: "물티슈 100매 10팩", salePrice: 9000 });
   // The replenishable bulk item now leads over an unclassified preferred-price item in the same tier.
-  expect(selectDealProducts([plain, preferred, electronics, bulk], [], NOW).map(p => p.productId)).toEqual(["4", "2", "3"]);
+  expect(selectDealProducts([plain, preferred, electronics, bulk], [], NOW, undefined, { minPrice: 5_000 }).map(p => p.productId))
+    .toEqual(["4", "2", "3"]);
   // A stored product 87 won under its Lowchart average no longer drops for its saving.
   const tiny = legacyProduct("5", { salePrice: 18730, originalPrice: 18817, discountRate: 0,
     priceHistory: { ...legacyProduct().priceHistory!, lowest: 18730, average: 18817, highest: 20817, current: 18730 } });
   expect(selectDealProducts([tiny], [], NOW).map(p => p.productId)).toEqual(["5"]);
 });
 
-test("selectDealProducts balances daily electronics, cools down recent families/brands, and diversifies within a batch", () => {
+test("selectDealProducts balances daily electronics, cools down recent families/brands, demotes snacks & ambiguous consumables, and diversifies within a batch", () => {
   const tissue = product("1", { name: "코멧 순백 롤화장지 30롤", salePrice: 16900 });
   const kitchen = product("2", { name: "바칠레 홈세트 4인 18p", salePrice: 39900 });
   const midElectronics = product("3", { name: "타포 홈 카메라 C220", salePrice: 45900, categoryName: "가전디지털" });
@@ -211,9 +212,9 @@ test("selectDealProducts balances daily electronics, cools down recent families/
     dealCandidate: batch(ACCOUNT.id, { products: [product("99", { name: "로지텍 MX 마스터 3S 마우스", salePrice: 93000 })] }),
   }];
   // With today's electronics slot already filled and Logitech mouse on 3-day cooldown:
-  // non-electronics (including 12k plain) outrank electronics, and a repeated mouse/Logitech trails even further.
+  // non-electronics outrank electronics, and a repeated mouse/Logitech trails even further.
   const plainFood = product("5", { name: "농심 신라면 20입", salePrice: 15800 });
-  const plainItem = product("6", { name: "밀폐용기 6종 세트", salePrice: 12000 });
+  const plainItem = product("6", { name: "밀폐용기 6종 세트", salePrice: 16000 });
   const otherAudio = product("7", { name: "QCY 무선 이어폰", salePrice: 25000 });
   const anotherMouse = product("8", { name: "로지텍 G102 무선 마우스", salePrice: 29900 });
   expect(selectDealProducts([anotherMouse, otherAudio, plainItem, plainFood], todayElectronicsHistory, NOW).map(p => p.productId))
@@ -227,15 +228,21 @@ test("selectDealProducts balances daily electronics, cools down recent families/
   const pan = product("12", { name: "테팔 스텐 프라이팬 28cm", salePrice: 24900 });
   expect(selectDealProducts([mouseA, mouseB, pan, kitchen], [], NOW).map(p => p.productId)).toEqual(["12", "2", "10"]);
 
-  // Community-verified deals lead ahead of Goldbox catalog rows (viral hot deals first within community);
-  // Goldbox still fills remaining and backup slots.
+  // Practical essentials and unsaturated 15k-150k electronics (including Goldbox quality rows) beat snacks,
+  // and pack-clear deals beat pack-ambiguous consumables even when the ambiguous item is community-hot.
   const gbDetergent = product("20", { source: "goldbox", name: "르샤트라 섬유유연제 본품", salePrice: 20700, categoryName: "생활용품" });
-  const gbBedding = product("21", { source: "goldbox", name: "아망떼 극세사 침대패드", salePrice: 27920, categoryName: "가구/홈인테리어" });
-  const communitySnack = product("22", { source: "ruliweb", name: "쿠크다스 케이크 과자 77g 15개", salePrice: 16660 });
-  const viralCommunity = product("24", { source: "jirum", name: "코카콜라 제로 355ml 24캔", salePrice: 14900, communityHot: true });
-  const gbLiquidDetergent = product("23", { source: "goldbox", name: "리큐 드럼세탁기 액상세제 리필", salePrice: 18900, categoryName: "생활용품" });
-  expect(selectDealProducts([gbDetergent, gbLiquidDetergent, communitySnack, viralCommunity, gbBedding], [], NOW).map(p => p.productId))
-    .toEqual(["24", "22", "23"]);
+  const gbBedding = product("21", { source: "goldbox", name: "아망떼 극세사 침대패드", salePrice: 67920, categoryName: "가구/홈인테리어" });
+  const communitySnack = product("22", { source: "ruliweb", name: "쿠크다스 케이크 과자 77g 15개", salePrice: 16660, communityHot: true });
+  const viralCommunity = product("24", { source: "jirum", name: "코카콜라 제로 355ml 24캔", salePrice: 15900, communityHot: true });
+  const gbElectronics = product("25", { source: "goldbox", name: "로지텍 MX 버티컬 마우스", salePrice: 89000, categoryName: "가전디지털" });
+  const communityAmbiguous = product("26", { source: "ruliweb", name: "코카콜라 오리지널", salePrice: 23430, communityHot: true });
+  expect(selectDealProducts([gbDetergent, communityAmbiguous, communitySnack, gbElectronics, viralCommunity, gbBedding], [], NOW).map(p => p.productId))
+    .toEqual(["24", "21", "25"]);
+  expect(selectDealProducts([gbDetergent, communityAmbiguous, communitySnack], [], NOW).map(p => p.productId))
+    .toEqual(["22", "26", "20"]);
+  // When today's electronics slot is already saturated, a snack still beats a second electronics item.
+  expect(selectDealProducts([otherAudio, communitySnack], todayElectronicsHistory, NOW).map(p => p.productId))
+    .toEqual(["22", "7"]);
 
   // Slow-conversion large installation appliances and >500k electronics trail impulse deals while preserving electronics identity.
   const midAirpods = product("30", { name: "애플 에어팟 프로 3", salePrice: 264_350, categoryName: "가전디지털" });
@@ -454,7 +461,7 @@ test("runDealCollect prioritizes direct links under search budget, interleaves 1
       if (++searchCount > 4) throw new PartnersApiError("partners_search_budget");
       if (keyword === "불닭볶음면 140g 20개") {
         return [{ productId: "7460681274", itemId: "15899188096", vendorItemId: "85068703542",
-          name: "삼양 불닭볶음면 140g 20개", price: 14900, imageUrl: "https://thumbnail.coupangcdn.com/ramen.jpg" }];
+          name: "삼양 불닭볶음면 140g 20개", price: 15900, imageUrl: "https://thumbnail.coupangcdn.com/ramen.jpg" }];
       }
       if (keyword === "LG 27인치 FHD 모니터 27U421A") {
         return [{ productId: "9749343740", itemId: "29191524512", vendorItemId: "92382843075",
@@ -474,12 +481,12 @@ test("runDealCollect prioritizes direct links under search budget, interleaves 1
   };
   const arcaListHtml = `<div class="vrow hybrid"><div class="vrow-top deal"><span class="deal-store">쿠팡</span>` +
     `<a class="title hybrid-title" href="/b/hotdeal/101">불닭볶음면 140g 20개 <span class="info"><span class="comment-count">[1]</span></span></a></div>` +
-    `<div class="vrow-bottom deal"><span class="deal-price">14,900원</span><time datetime="${iso}">30분 전</time><span class="vcol col-rate">1</span></div></div>`;
+    `<div class="vrow-bottom deal"><span class="deal-price">15,900원</span><time datetime="${iso}">30분 전</time><span class="vcol col-rate">1</span></div></div>`;
   const arcaPostHtml = `<head><meta property="og:url" content="${ARCA_LIST}/101"></head>` +
     `<div class="article-head"><div class="article-info"><span class="date"><time datetime="${iso}"></time></span></div></div>` +
     `<div class="article-body"><table class="table article-options">` +
     `<tr><td>링크</td><td><a href="${ramenUrl.replaceAll("&", "&amp;")}">쿠팡</a></td></tr>` +
-    `<tr><td>쇼핑몰</td><td>쿠팡</td></tr><tr><td>상품명</td><td>불닭볶음면 140g 20개</td></tr><tr><td>가격</td><td>14,900원</td></tr>` +
+    `<tr><td>쇼핑몰</td><td>쿠팡</td></tr><tr><td>상품명</td><td>불닭볶음면 140g 20개</td></tr><tr><td>가격</td><td>15,900원</td></tr>` +
     `</table></div>`;
   const qzPostBase = "https://quasarzone.com/bbs/qb_saleinfo/views/";
   const qzListHtml = [
@@ -541,5 +548,56 @@ test("runDealCollect prioritizes direct links under search budget, interleaves 1
     "동호식품 명태 배추김치 2kg",
     "보스 QC 울트라 이어버드",
     "무명 생필품 20개",
+  ]);
+});
+
+test("runDealCollect demotes snacks and pack-ambiguous consumables behind practical essentials and unsaturated electronics in search budget", async () => {
+  const dataDir = await temporary();
+  const searches: string[] = [];
+  let sent = 0;
+  const api: CoupangPartnersApi = {
+    search: async keyword => {
+      searches.push(keyword);
+      if (++sent > 2) throw new PartnersApiError("partners_search_budget");
+      const id = keyword.includes("화장지") ? "911" : "912";
+      const price = keyword.includes("화장지") ? 18900 : 79000;
+      return [{ productId: id, itemId: "100", price, name: keyword,
+        imageUrl: `https://thumbnail.coupangcdn.com/${id}.jpg` }];
+    },
+    deeplink: async url => `https://link.coupang.com/a/${new URL(url).pathname.split("/").at(-1)}`,
+  };
+  const iso = new Date(NOW - 10 * 60_000).toISOString();
+  const jirumHtml = `<script>window.q.push(${JSON.stringify({
+    mutations: [],
+    queries: [{ state: { data: { pages: [{ products: [
+      { id: "1", title: "쿠크다스 케이크 과자 77g 15개 16,660원", mallName: "쿠팡", isEnd: false, isHot: true, price: "16,660원",
+        url: "https://example.invalid/snack", postedAt: iso },
+      { id: "2", title: "코카콜라 오리지널 23,430원", mallName: "쿠팡", isEnd: false, isHot: true, price: "23,430원",
+        url: "https://example.invalid/ambig", postedAt: iso },
+      { id: "3", title: "크리넥스 3겹 화장지 30롤 18,900원", mallName: "쿠팡", isEnd: false, isHot: false, price: "18,900원",
+        url: "https://example.invalid/tissue", postedAt: iso },
+      { id: "4", title: "로지텍 게이밍 마우스 79,000원", mallName: "쿠팡", isEnd: false, isHot: false, price: "79,000원",
+        url: "https://example.invalid/mouse", postedAt: iso },
+    ] }] } } }] })});</script>`;
+  const result = await runDealCollect(["run"], {
+    dataDir, environment: async () => ({ ...env, SNS_DEAL_SOURCE: "jirum" }), now: () => NOW, partners: () => api,
+    fetch: async req => {
+      const url = new URL(req.url);
+      if (req.url === JIRUM_LIST) return new Response(jirumHtml);
+      if (req.url === JIRUM_HOME) return new Response("");
+      if (url.hostname === "link.coupang.com") {
+        const id = url.pathname.split("/").at(-1)!;
+        return new Response(null, { status: 302, headers: { location: `https://www.coupang.com/vp/products/${id}?itemId=100` } });
+      }
+      throw new Error(`unexpected ${req.url}`);
+    },
+  });
+  expect(result).toMatchObject({ status: "collected", products: 2,
+    dropReasons: expect.objectContaining({ "jirum/partners_search/partners_search_budget": 2 }) });
+  expect(searches).toEqual([
+    "크리넥스 3겹 화장지 30롤",
+    "로지텍 게이밍 마우스",
+    "쿠크다스 케이크 과자 77g 15개",
+    "코카콜라 오리지널",
   ]);
 });

@@ -449,3 +449,27 @@ test("direct deal with model code falls back immediately to brand + model code s
   expect(found).toMatchObject({ productId: "9749343740", itemId: "29191524512", searchQuery: "LG 27U421A" });
   expect(drops).toEqual([]);
 });
+
+test("partnersSearchKeyword strips unitless price/delivery parens and standalone prices; model code matches SEO electronics rows", async () => {
+  expect(partnersSearchKeyword("삼성전자 990 PRO M.2 NVMe 2TB (219,000/무배)")).toBe("삼성전자 990 PRO M.2 NVMe 2TB");
+  expect(partnersSearchKeyword("WD BLACK SN850X 2TB 219,000원 무료배송")).toBe("WD BLACK SN850X 2TB");
+  expect(partnersSearchKeyword("AMD 라이젠 7800X 3D 정품")).toBe("AMD 라이젠 7800X 3D 정품");
+  expect(partnersSearchKeyword("초코파이 12x2박스")).toBe("초코파이 12 2박스");
+  expect(partnersSearchKeyword("로지텍 MX 마스터 3S (카드할인 10%)")).toBe("로지텍 MX 마스터 3S");
+
+  const monitor = { ...row("9749343741", "LG전자 27GS75Q 68.5cm QHD IPS 게이밍모니터"), price: 249_000 };
+  const hit = world([monitor], id => `${id}?itemId=100`);
+  expect(await partnersDealProduct(
+    { ...titleDeal("LG 울트라기어 27인치 모니터 27GS75Q"), source: "ruliweb", price: 249_000 },
+    hit.ports,
+  )).toMatchObject({ productId: "9749343741", salePrice: 249_000 });
+
+  // An accessory sharing the monitor's model code must not match an electronics monitor row.
+  const accessory = { ...row("9749343742", "27GS75Q 전용 시력보호 필름"), price: 249_000 };
+  const miss = world([accessory], id => `${id}?itemId=100`);
+  expect(await partnersDealProduct(
+    { ...titleDeal("LG 울트라기어 27인치 모니터 27GS75Q"), source: "ruliweb", price: 249_000 },
+    miss.ports,
+  )).toBeNull();
+  expect(miss.drops.map(([, , reason]) => reason)).toEqual(["no_search_match"]);
+});

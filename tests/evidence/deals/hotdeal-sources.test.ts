@@ -23,7 +23,7 @@ const ruliwebPost = (title: string, cited?: string) => `<meta property="og:title
 const jirumPage = (products: readonly Record<string, unknown>[]) => `<script>window["__RQ_R_1lb_"] = window["__RQ_R_1lb_"] || [];` +
   `window["__RQ_R_1lb_"].push(${JSON.stringify({ mutations: [], queries: [{ state: { data: { pages: [{ products }] } } }] })});</script>`;
 const jirum = (id: string, title: string, extra: Record<string, unknown> = {}) => ({ id, title, mallId: 48,
-  url: `https://arca.live/b/hotdeal/${id}`, isHot: false, isEnd: false, price: "10,000원", mallName: "쿠팡",
+  url: `https://arca.live/b/hotdeal/${id}`, isHot: false, isEnd: false, price: "16,000원", mallName: "쿠팡",
   provider: { nameKr: "아카라이브" }, postedAt: "2026-11-24T15:05:07.000Z", ...extra });
 
 test("Ruliweb keeps live Coupang rows once, hottest first, and reads the full title, price and cited Coupang page", () => {
@@ -119,7 +119,7 @@ test("sources take turns, a post two sources offer is read once, and one failing
   const api: CoupangPartnersApi = {
     search: async keyword => { searches.push(keyword);
       const id = /^\d+$/u.test(keyword) ? keyword : String(700 + Number(/(\d)$/u.exec(keyword)?.[1] ?? 0));
-      return [{ productId: id, itemId: "100", price: 10000, name: /^\d+$/u.test(keyword) ? `상품 ${id}` : keyword,
+      return [{ productId: id, itemId: "100", price: 16000, name: /^\d+$/u.test(keyword) ? `상품 ${id}` : keyword,
         imageUrl: `https://thumbnail.coupangcdn.com/${id}.jpg` }]; },
     deeplink: async url => `https://link.coupang.com/a/${new URL(url).pathname.split("/").at(-1)}`,
   };
@@ -131,10 +131,10 @@ test("sources take turns, a post two sources offer is read once, and one failing
       const url = new URL(request.url);
       requests.push(url.hostname);
       if (url.hostname === "www.algumon.com") return new Response(null, { status: 403 });
-      if (request.url === RULIWEB_LIST) return new Response(ruliwebRow(601, "[쿠팡] 핫딜 1 (10,000원/무료)", { recommend: 3 }));
+      if (request.url === RULIWEB_LIST) return new Response(ruliwebRow(601, "[쿠팡] 핫딜 1 (16,000원/무료)", { recommend: 3 }));
       if (url.pathname === "/market/board/1020/read/601")
-        return new Response(ruliwebPost("[쿠팡] 핫딜 1 (10,000원/무료)", "https://www.coupang.com/vp/products/601?itemId=100"));
-      if (request.url === JIRUM_LIST) return new Response(jirumPage([jirum("11", "핫딜 1 10,000원"), jirum("12", "핫딜 2"), jirum("13", "핫딜 3")]));
+        return new Response(ruliwebPost("[쿠팡] 핫딜 1 (16,000원/무료)", "https://www.coupang.com/vp/products/601?itemId=100"));
+      if (request.url === JIRUM_LIST) return new Response(jirumPage([jirum("11", "핫딜 1 16,000원"), jirum("12", "핫딜 2"), jirum("13", "핫딜 3")]));
       if (request.url === JIRUM_HOME) return new Response(null, { status: 404 });
       if (url.hostname === "link.coupang.com")
         return new Response(null, { status: 302, headers: { location: `https://www.coupang.com/vp/products/${url.pathname.split("/").at(-1)}?itemId=100` } });
@@ -188,7 +188,7 @@ test("discoverAlgumon interleaves base Coupang deals ahead of high-price deals w
 test("Goldbox participates in default sources without searches, supersedes title-only duplicates, and rescues scrape outages", async () => {
   const dataDir = await temporary(), searches: string[] = [];
   const goldboxItems = [
-    { productId: "777", itemId: "100", vendorItemId: "200", name: "코멧 순백 롤화장지 30롤", price: 10000,
+    { productId: "777", itemId: "100", vendorItemId: "200", name: "코멧 순백 롤화장지 30롤", price: 16000,
       imageUrl: "https://thumbnail.coupangcdn.com/777.jpg", categoryName: "생활용품" },
   ];
   const api: CoupangPartnersApi = {
@@ -206,7 +206,7 @@ test("Goldbox participates in default sources without searches, supersedes title
     fetch: async request => {
       const url = new URL(request.url);
       if (url.hostname === "www.algumon.com")
-        return new Response(`<div class="deal-feed-card"><h3 class="deal-card-title"><a href="https://www.algumon.com/n/d/1"><span class="deal-title-text">코멧 순백 롤화장지 30롤</span></a></h3><span class="deal-price-amount">10,000원</span></div>`);
+        return new Response(`<div class="deal-feed-card"><h3 class="deal-card-title"><a href="https://www.algumon.com/n/d/1"><span class="deal-title-text">코멧 순백 롤화장지 30롤</span></a></h3><span class="deal-price-amount">16,000원</span></div>`);
       if (url.hostname === "bbs.ruliweb.com" || url.hostname === "jirum-alarm.com") return new Response(null, { status: 403 });
       if (url.hostname === "link.coupang.com")
         return new Response(null, { status: 302, headers: { location: "https://www.coupang.com/vp/products/777?itemId=100&vendorItemId=200" } });
@@ -218,13 +218,13 @@ test("Goldbox participates in default sources without searches, supersedes title
     dropReasons: expect.objectContaining({ "algumon/selection/duplicate_post": 1 }) });
   expect(searches).toEqual([]);
 
-  // Scenario 2: All default community sources return 403 and Goldbox still collects.
+  // Scenario 2: All default community sources return 403 and Goldbox still collects (jirum/algumon are opt-in only).
   const dataDir2 = await temporary();
   const rescue = await runDealCollect(["run"], {
     dataDir: dataDir2, environment: async () => env, now: () => NOW, partners: () => api,
     fetch: async request => {
       const url = new URL(request.url);
-      if (["arca.live", "quasarzone.com", "bbs.ruliweb.com", "jirum-alarm.com"].includes(url.hostname))
+      if (["arca.live", "quasarzone.com", "bbs.ruliweb.com"].includes(url.hostname))
         return new Response(null, { status: 403 });
       if (url.hostname === "link.coupang.com")
         return new Response(null, { status: 302, headers: { location: "https://www.coupang.com/vp/products/777?itemId=100&vendorItemId=200" } });
@@ -233,8 +233,9 @@ test("Goldbox participates in default sources without searches, supersedes title
   });
   expect(rescue).toMatchObject({ status: "collected", products: 1, sourceCounts: { goldbox: { selected: 1 } },
     dropReasons: { "arca/discovery/arca_unavailable": 1, "quasarzone/discovery/quasarzone_unavailable": 1,
-      "ruliweb/discovery/ruliweb_unavailable": 1, "jirum/discovery/jirum_unavailable": 1 } });
+      "ruliweb/discovery/ruliweb_unavailable": 1 } });
   expect(rescue.sourceCounts).not.toHaveProperty("algumon");
+  expect(rescue.sourceCounts).not.toHaveProperty("jirum");
   expect((await readDealBatch(dataDir2, ACCOUNT.id))?.products.map(p => [p.source, p.productId])).toEqual([["goldbox", "777"]]);
 
   // Scenario 3: Zero-search Goldbox rows do not displace community tier-0 essentials in search-budget interleaving.
@@ -418,7 +419,7 @@ test("Algumon anti-bot challenge redirect trips 6h backoff politely without foll
   const dataDir = await temporary(), statePath = join(dataDir, `deal-collection-${ACCOUNT.id}.json`);
   let now = NOW, algumonCalls = 0;
   const catalog = [{
-    productId: "444", itemId: "400", name: "유한락스 주방청소용 600ml 2개", price: 14_730,
+    productId: "444", itemId: "400", name: "유한락스 주방청소용 600ml 2개", price: 15_730,
     imageUrl: "https://thumbnail.coupangcdn.com/444.jpg", categoryName: "생활용품", isRocket: true,
   }];
   const searches: string[] = [];
@@ -429,10 +430,10 @@ test("Algumon anti-bot challenge redirect trips 6h backoff politely without foll
   };
   const jirumList = jirumPage([
     jirum("1", "오늘의 쿠팡 핫딜 BEST 10 (12월 17일)", { price: "34,650원", isHot: true }),
-    jirum("2", "사이즈 100 가능", { price: "10,000원" }),
-    jirum("3", "예전 핫딜 상품 10,000원", { isHot: true, postedAt: "2026-11-24T12:00:00.000Z" }),
-    jirum("4", "유한락스 주방청소용 600ml 2개 14,730원", {
-      price: "14,730원", isHot: true, postedAt: "2026-11-24T16:00:00.000Z",
+    jirum("2", "사이즈 100 가능", { price: "16,000원" }),
+    jirum("3", "예전 핫딜 상품 16,000원", { isHot: true, postedAt: "2026-11-24T12:00:00.000Z" }),
+    jirum("4", "유한락스 주방청소용 600ml 2개 15,730원", {
+      price: "15,730원", isHot: true, postedAt: "2026-11-24T16:00:00.000Z",
       url: "https://www.coupang.com/vp/products/444?itemId=400",
     }),
   ]);

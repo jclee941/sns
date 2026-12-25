@@ -10,8 +10,8 @@ const env = {
   SNS_PERSONA: "eunji", THREADS_USERNAME: ACCOUNT.username, THREADS_USER_ID: ACCOUNT.id,
   SNS_BROWSER_ACCOUNT_ID: ACCOUNT.browserUserId, SNS_DEAL_ENABLED: "true", SNS_DEAL_SOURCE: "algumon",
 };
-const POSTED = 10000;
-/** One community post at 10,000원 whose Coupang row now sells at `price`; no Lowchart page exists in this world. */
+const POSTED = 16000;
+/** One community post at 16,000원 whose Coupang row now sells at `price`; no Lowchart page exists in this world. */
 async function collect(price: number) {
   const dataDir = await temporary();
   const partners: CoupangPartnersApi = {
@@ -37,7 +37,7 @@ async function collect(price: number) {
   return { result, batch: await readDealBatch(dataDir, ACCOUNT.id) };
 }
 
-test.each([POSTED - 100, POSTED, POSTED + 100])("a community deal Coupang still sells within the posted tolerance is collected (%d원)", async price => {
+test.each([POSTED - 160, POSTED, POSTED + 160])("a community deal Coupang still sells within the posted tolerance is collected (%d원)", async price => {
   const { result, batch } = await collect(price);
   expect(result).toMatchObject({ status: "collected", products: 1 });
   expect(batch?.products).toEqual([expect.objectContaining({ productId: "123", salePrice: price, isRocket: true, isFreeShipping: true,
@@ -46,7 +46,7 @@ test.each([POSTED - 100, POSTED, POSTED + 100])("a community deal Coupang still 
 });
 
 test("a Coupang price above the posted price and its tolerance means the deal ended", async () => {
-  const { result, batch } = await collect(POSTED + 101);
+  const { result, batch } = await collect(POSTED + 161);
   expect(result).toMatchObject({ status: "no_action", reason: "not_enough_historical_low",
     dropReasons: { "algumon/partners_match/deal_price_gone": 1 } });
   expect(batch).toBeNull();

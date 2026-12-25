@@ -19,8 +19,9 @@ import type { PartnersDealPorts } from "./deal-partners";
 import { atomicDealJson, COMMUNITY_DEAL_SOURCES, coupangIdentity, DEAL_COMMUNITY_AGING_MS, DEAL_COMMUNITY_MAX_AGE_MS,
   DEAL_ELECTRONICS_PREFERRED_PRICE, DEAL_FAMILY_COOLDOWN_MS, DEFAULT_DEAL_BOARDS, dealBuyerPriority, dealCategoryAllowed,
   dealElectronicsMaxPrice, DealError, isDirectDealBoard, dealImageUrlValid, dealMaxPrice, dealMinPrice, dealProductConflictKeys,
-  isBulkDealTitle, isElectronicsDealProduct, isPreferredDealPrice, isPreferredElectronicsPrice, isSlowConversionDeal,
-  nonEssentialDealProduct, saveDealBatch, selectDealProducts } from "./deal-source";
+  isBulkDealTitle, isElectronicsDealProduct, isPackAmbiguousConsumable, isPracticalEssentialDeal, isPreferredDealPrice,
+  isPreferredElectronicsPrice, isSlowConversionDeal, isSnackDealProduct, nonEssentialDealProduct, saveDealBatch,
+  selectDealProducts } from "./deal-source";
 import { activeDealSlot, dealGenerationGate, dealPriceChangedIds, freshSlotDealBatch, readReplacementDealBatch }
   from "./deal-publication-policy";
 import { lockWithin, SHORT_LOCK_WAIT } from "../review/card-news-requests";
@@ -402,14 +403,15 @@ export async function runDealCollect(args: readonly string[], ports: DealCollect
       const candidateProduct = (deal: DiscoveredDeal) =>
         ({ name: deal.title, ...(deal.categoryName === undefined ? {} : { categoryName: deal.categoryName }) });
       const isElectronicsCandidate = (deal: DiscoveredDeal) => isElectronicsDealProduct(candidateProduct(deal));
-      const tier = (deal: DiscoveredDeal): 0 | 1 | 2 | 3 | 4 => {
+      const tier = (deal: DiscoveredDeal): 0 | 1 | 2 | 3 | 4 | 5 => {
         const candidate = candidateProduct(deal);
-        if (dealProductConflictKeys(candidate).some(key => recentConflictKeys.has(key))) return 4;
+        if (dealProductConflictKeys(candidate).some(key => recentConflictKeys.has(key))) return 5;
+        if (isSlowConversionDeal({ ...candidate, salePrice: deal.price })) return 4;
+        if (isSnackDealProduct(candidate) || isPackAmbiguousConsumable(candidate)) return 3;
         const electronics = isElectronicsDealProduct(candidate);
         if (!electronics && (isBulkDealTitle(deal.title) || (deal.price !== null && isPreferredDealPrice(deal.price)))) return 0;
         if (electronics && !todayHasElectronics && deal.price !== null &&
-          deal.price >= DEAL_ELECTRONICS_PREFERRED_PRICE.min && !isSlowConversionDeal({ ...candidate, salePrice: deal.price })) return 1;
-        if (isSlowConversionDeal({ ...candidate, salePrice: deal.price })) return 3;
+          deal.price >= DEAL_ELECTRONICS_PREFERRED_PRICE.min) return 1;
         return 2;
       };
       const goldboxMerged = merged.filter(deal => deal.source === "goldbox");
@@ -419,7 +421,7 @@ export async function runDealCollect(args: readonly string[], ports: DealCollect
         return Number.isFinite(age) && age > DEAL_COMMUNITY_AGING_MS;
       };
       const priority = new Map(searchMerged.map(deal => [deal, dealBuyerPriority(candidateProduct(deal))]));
-      const tiers: DiscoveredDeal[][] = [[], [], [], [], []];
+      const tiers: DiscoveredDeal[][] = [[], [], [], [], [], []];
       for (const deal of searchMerged) tiers[tier(deal)]!.push(deal);
       const orderedTier = (index: number) => tiers[index]!.toSorted((a, b) => {
         const fit = priority.get(b)! - priority.get(a)!;
@@ -427,9 +429,16 @@ export async function runDealCollect(args: readonly string[], ports: DealCollect
           ? Number(!(a.price !== null && isPreferredElectronicsPrice(a.price))) -
             Number(!(b.price !== null && isPreferredElectronicsPrice(b.price)))
           : 0;
+        const ambiguous = index === 3
+          ? Number(isPackAmbiguousConsumable(candidateProduct(a))) - Number(isPackAmbiguousConsumable(candidateProduct(b)))
+          : 0;
+        const practical = index === 0
+          ? Number(isPracticalEssentialDeal(candidateProduct(b))) - Number(isPracticalEssentialDeal(candidateProduct(a)))
+          : 0;
         const cited = Number(citationRank(b) > 0) - Number(citationRank(a) > 0);
-        return Number(isAging(a)) - Number(isAging(b)) || preferredElec || (initialArm === "focus" && index < 2 ? fit : 0) ||
-          cited || Number(b.hot === true) - Number(a.hot === true) || fit;
+        return Number(isAging(a)) - Number(isAging(b)) || preferredElec || ambiguous ||
+          (initialArm === "focus" && index < 2 ? fit : 0) || cited || Number(b.hot === true) - Number(a.hot === true) ||
+          practical || fit;
       });
       const tier0 = orderedTier(0), tier1 = orderedTier(1);
       const interleaved: DiscoveredDeal[] = [];
@@ -463,7 +472,7 @@ export async function runDealCollect(args: readonly string[], ports: DealCollect
         if (byKey.size > 0) catalog = [...byKey.values()];
       }
       const searchPorts: PartnersDealPorts = catalog === undefined ? partners : { ...partners, catalog };
-      const ordered = [...interleaved, ...orderedTier(2), ...tiers[3]!, ...tiers[4]!]
+      const ordered = [...interleaved, ...orderedTier(2), ...orderedTier(3), ...tiers[4]!, ...tiers[5]!]
         .toSorted((a, b) => Number(isAging(a)) - Number(isAging(b))).concat(goldboxMerged);
       const deferred = new Map<number, () => Promise<DealProduct | null>>();
       const matches = new Map<number, DealProduct>();
