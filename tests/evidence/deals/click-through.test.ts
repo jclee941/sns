@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { dealCopy, dealSlideHtml, dealTextCopy, linkFirstDealReply } from "../../../src/content/deal-card";
 import { dealDisplayOffer, dealUnitOffer } from "../../../src/content/deal-headline";
-import { dealPriorityArm } from "../../../src/content/deal-priority";
+import { DEAL_PRIORITY_HISTORICAL_DAYS, dealPriorityArm, historicalDealPriorityArm } from "../../../src/content/deal-priority";
 import { readReplacementDealBatch } from "../../../src/content/deal-publication-policy";
 import { atomicDealJson, dealBuyerPriority, dealCandidateValid, pinnedDealReplyValid, readDealBatch,
   saveDealBatch, selectDealProducts } from "../../../src/content/deal-source";
@@ -75,12 +75,27 @@ test("only unambiguous units are promoted, including sheet packs, real Coupang p
     searchQuery: "깨끗한나라 촉앤감 시그니처 화장지 30m 30롤",
   }))).toMatchObject({ unitPrice: "롤당 600원", pack: "30롤", pieces: { count: 30, unit: "롤" } });
 
+  // P2 regressions: x 1, length x count, and 1++ beef grade must neither leak stray tokens nor fail closed wrongly.
+  expect(dealDisplayOffer(product("42", {
+    name: "코카콜라 355ml x 1", categoryName: "식품", salePrice: 1500,
+  }))).toMatchObject({ name: "코카콜라", pack: "355ml", unitPrice: "100ml당 약 423원" });
+  expect(dealDisplayOffer(product("43", {
+    name: "고속충전 USB-C 케이블 2m x 3개", salePrice: 12000,
+  }))).toMatchObject({ name: "고속충전 USB-C 케이블 2m", pack: "3개", unitPrice: "개당 4000원", pieces: { count: 3, unit: "개" } });
+  expect(dealDisplayOffer(product("44", {
+    name: "한우 1++ 등심 500g", categoryName: "식품", salePrice: 35000,
+  }))).toMatchObject({ name: "한우 1++ 등심", pack: "500g", unitPrice: "100g당 7000원" });
+
   for (const name of [
     "모니터 1080p", "스마트 홈 카메라 144p", "삼성 인덕션 3구", "주방 혼합 세트 18개",
     "물티슈 50매 4팩 2개", "과자 12개 택1", "스텐 냄비 3종", "세제 1L 본품+리필",
     "과자 1+1 24개", "과자, 1 2개", "유니자장면 총 297g, 4개", "감귤, 6개, 1.2kg",
     "쿠크다스 케이크 과자, 1개, 2개", "제이피농장 구운계란, 1개, 60구", "필립스 에어프라이어 6.2L",
-    "주방 매트 200 x 150", "과자 12 x",
+    "주방 매트 200 x 150", "과자 12 x", "케이블 2m x", "코카콜라 355ml x 1.5",
+    // P1 regressions: non-adjacent counts in the same title and mixed 본품+리필 bundles must never multiply.
+    "다우니 본품 2병 리필 3팩", "케라시스 샴푸 2통 린스 2개",
+    "비비고 만두 2봉 김치만두 3팩", "다우니 1L 본품 2개 리필 2팩",
+    "다우니 본품 리필, 1L, 2개",
   ]) {
     const p = product("5", { name });
     const copy = dealCopy([p], batch().batchId);
@@ -113,6 +128,11 @@ test("the 16:00 priority trial spans 8 KST days (Dec 17-24), ends Dec 25+, and k
   const arms = Array.from({ length: 8 }, (_, day) => dealPriorityArm(start + day * DAY, 2));
   expect(arms.filter(arm => arm === "focus")).toHaveLength(4);
   expect(arms.filter(arm => arm === "standard")).toHaveLength(4);
+  // Historical validator still recognizes records persisted on 2026-12-25 before rollout (original 28-day window).
+  expect(DEAL_PRIORITY_HISTORICAL_DAYS).toBe(28);
+  expect(historicalDealPriorityArm(Date.parse("2026-12-25T15:59:00+09:00"), 2)).toBe("focus");
+  expect(historicalDealPriorityArm(start + DEAL_PRIORITY_HISTORICAL_DAYS * DAY - 1, 2)).toBe("standard");
+  expect(historicalDealPriorityArm(start + DEAL_PRIORITY_HISTORICAL_DAYS * DAY, 2)).toBeUndefined();
 });
 
 test("familiar replenishable products win ties. Focus can precede heat, never eligibility, cooldown or source", () => {

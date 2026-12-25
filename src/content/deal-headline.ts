@@ -125,16 +125,16 @@ const DISPLAY_AMBIGUOUS = /최저가|(?:^|[\s,(])(?:총(?:량|중량|용량)?|�
 const DISPLAY_SPLIT_NUMBER = /(?:^|[\s,(])\d+\s+\d+(?:개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|박스|상자|묶음|판|입|개입|매입|구|p(?![a-z\d])|kg(?![a-z\d])|g(?![a-z\d])|ml(?![a-z\d])|l(?![a-z\d]))/iu;
 const DISPLAY_BENIGN_PAREN = /\s*\((?:냉동|냉장|상온|리필|본품|무라벨|캡형|리필형|업소용|캔|뚱캔|슬림캔|페트|PET|대용량|무향|신형|박스포장|정품|무료배송|무배|공식|국내정발|당일발송|실내건조|일반|드럼)\)/giu;
 const DISPLAY_NAME_ALLOWED = /^[\p{L}\p{N} &.'·%/_()-]+$/u;
-const DISPLAY_NAME_FORBIDDEN = /\d\s*[x×*](?:$|\s)|\d\s*(?:개|입|팩|매|캔|병|봉|롤|포|통|장|정|캡슐|스틱|티백|세트|박스|상자|묶음|p\b|kg\b|g\b|ml\b|l\b)/iu;
+const DISPLAY_NAME_FORBIDDEN = /(?:^|\s)[x×*](?:$|\s)|\d\s*[x×*](?:$|\s)|\d\s*(?:개|입|팩|매|캔|병|봉|롤|포|통|장|정|캡슐|스틱|티백|세트|박스|상자|묶음|p\b|kg\b|g\b|ml\b|l\b)/iu;
 const DISPLAY_UNIT_SPACE = /(?<![\d.])(\d+(?:\.\d+)?)\s+(개입|매입|입|구|개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|박스|상자|묶음|판|p|kg|g|ml|l|m)(?![a-z가-힣\d])/giu;
-const DISPLAY_MULTIPLY_EXPLICIT = /((?:\d+(?:\.\d+)?)(?:kg|g|ml|l|개입|매입|입|구|개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|p))\s*[x×*]\s*([1-9]\d{0,5}(?:\.\d+)?(?:개입|매입|입|구|개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|박스|상자|묶음|판|p|kg|g|ml|l))(?![a-z가-힣\d])/giu;
-const DISPLAY_MULTIPLY_BARE_SIZE = /((?:\d+(?:\.\d+)?)(?:kg|g|ml|l))\s*[x×*]\s*([2-9]\d{0,4}|1\d{1,4})(?![a-z가-힣\d.])/giu;
+const DISPLAY_MULTIPLY_EXPLICIT = /((?:\d+(?:\.\d+)?)(?:kg|g|ml|l|m|개입|매입|입|구|개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|p))\s*[x×*]\s*([1-9]\d{0,5}(?:\.\d+)?(?:개입|매입|입|구|개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|박스|상자|묶음|판|p|kg|g|ml|l))(?![a-z가-힣\d])/giu;
+const DISPLAY_MULTIPLY_BARE_SIZE = /((?:\d+(?:\.\d+)?)(?:kg|g|ml|l))\s*[x×*]\s*([1-9]\d{0,4})(?![a-z가-힣\d.])/giu;
 const DISPLAY_MULTIPLY_BARE_COUNT = /([1-9]\d{0,5}(?:개입|매입|입|구|개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|p))\s*[x×*]\s*([1-9]\d{0,2})(?![a-z가-힣\d.])/giu;
 
 type DisplayToken =
-  | { readonly kind: "size"; readonly raw: string; readonly value: number; readonly unit: string; readonly fromOption: boolean }
-  | { readonly kind: "length"; readonly raw: string; readonly fromOption: boolean }
-  | { readonly kind: "inner" | "primary" | "container"; readonly raw: string; readonly count: number; readonly unit: string; readonly fromOption: boolean };
+  | { readonly kind: "size"; readonly raw: string; readonly value: number; readonly unit: string; readonly fromOption: boolean; readonly wordIndex?: number }
+  | { readonly kind: "length"; readonly raw: string; readonly fromOption: boolean; readonly wordIndex?: number }
+  | { readonly kind: "inner" | "primary" | "container"; readonly raw: string; readonly count: number; readonly unit: string; readonly fromOption: boolean; readonly wordIndex?: number };
 
 function normalizeDisplayChunk(chunk: string): string {
   let text = chunk
@@ -152,23 +152,25 @@ function normalizeDisplayChunk(chunk: string): string {
   return text.replace(/\s+/gu, " ").trim();
 }
 
-function classifyDisplayWord(word: string, fromOption: boolean): DisplayToken | "zero" | null {
+function classifyDisplayWord(word: string, fromOption: boolean, wordIndex?: number): DisplayToken | "zero" | null {
   if (DISPLAY_ZERO_TOKEN.test(word)) return "zero";
+  const indexProp = wordIndex === undefined ? {} : { wordIndex };
   const inner = DISPLAY_INNER_COUNT.exec(word);
-  if (inner) return { kind: "inner", raw: word, count: Number(inner[1]), unit: inner[2]!.toLowerCase(), fromOption };
+  if (inner) return { kind: "inner", raw: word, count: Number(inner[1]), unit: inner[2]!.toLowerCase(), fromOption, ...indexProp };
   const primary = DISPLAY_PRIMARY_COUNT.exec(word);
-  if (primary) return { kind: "primary", raw: word, count: Number(primary[1]), unit: primary[2]!, fromOption };
+  if (primary) return { kind: "primary", raw: word, count: Number(primary[1]), unit: primary[2]!, fromOption, ...indexProp };
   const container = DISPLAY_CONTAINER_COUNT.exec(word);
-  if (container) return { kind: "container", raw: word, count: Number(container[1]), unit: container[2]!, fromOption };
+  if (container) return { kind: "container", raw: word, count: Number(container[1]), unit: container[2]!, fromOption, ...indexProp };
   const size = DISPLAY_SIZE.exec(word);
-  if (size && Number(size[1]) > 0) return { kind: "size", raw: word, value: Number(size[1]), unit: size[2]!.toLowerCase(), fromOption };
-  if (DISPLAY_LENGTH.test(word)) return { kind: "length", raw: word, fromOption };
+  if (size && Number(size[1]) > 0) return { kind: "size", raw: word, value: Number(size[1]), unit: size[2]!.toLowerCase(), fromOption, ...indexProp };
+  if (DISPLAY_LENGTH.test(word)) return { kind: "length", raw: word, fromOption, ...indexProp };
   return null;
 }
 
 function validDisplayOfferName(name: string): boolean {
+  const withoutBeefGrade = name.replace(/(?:^|\s)1\+\+(?=\s|$)/gu, " ").trim();
   return Boolean(name) && [...name].length <= 160 && !/\([^)]*\d[^)]*\)/u.test(name) &&
-    DISPLAY_NAME_ALLOWED.test(name) && !DISPLAY_NAME_FORBIDDEN.test(name);
+    DISPLAY_NAME_ALLOWED.test(withoutBeefGrade) && !DISPLAY_NAME_FORBIDDEN.test(name);
 }
 
 function cleanDisplayBaseName(rawTitle: string): { readonly name: string; readonly tokens: DisplayToken[]; readonly invalid: boolean } {
@@ -180,8 +182,10 @@ function cleanDisplayBaseName(rawTitle: string): { readonly name: string; readon
   const normalized = normalizeDisplayChunk(stripped);
   const nameWords: string[] = [];
   const tokens: DisplayToken[] = [];
-  for (const word of normalized.split(/\s+/u).filter(Boolean)) {
-    const classified = classifyDisplayWord(word, false);
+  const words = normalized.split(/\s+/u).filter(Boolean);
+  for (let wordIndex = 0; wordIndex < words.length; wordIndex++) {
+    const word = words[wordIndex]!;
+    const classified = classifyDisplayWord(word, false, wordIndex);
     if (classified === "zero") return { name: "", tokens: [], invalid: true };
     if (classified === null || classified.kind === "length") nameWords.push(word);
     else tokens.push(classified);
@@ -192,6 +196,7 @@ function cleanDisplayBaseName(rawTitle: string): { readonly name: string; readon
 function parseDisplayOffer(structured: string, salePrice: number, food: boolean): ParsedOffer | undefined {
   const normalized = structured.normalize("NFKC").trim();
   if (!normalized || DISPLAY_AMBIGUOUS.test(normalized) || DISPLAY_SPLIT_NUMBER.test(normalized) ||
+    (/본품/u.test(normalized) && /리필/u.test(normalized)) ||
     normalized.replace(/(?:^|\s)1\+\+(?=\s|$)/gu, " ").includes("+")) return undefined;
   const [rawTitle = "", ...rawOptions] = normalized.split(",").map(part => part.trim());
   const { name, tokens: titleTokens, invalid } = cleanDisplayBaseName(rawTitle);
@@ -261,6 +266,12 @@ function parseDisplayOffer(structured: string, salePrice: number, food: boolean)
     } else return undefined;
   } else {
     const [c1, c2] = [counts[0]!, counts[1]!];
+    // Two counts inside the same title segment must be adjacent (e.g. "100매 10팩", "12개 x 2박스"); non-adjacent
+    // counts like "샴푸 2통 린스 2개" or "만두 2봉 김치만두 3팩" describe distinct items, never a nested multipack.
+    if (!c1.fromOption && !c2.fromOption &&
+      (c1.wordIndex === undefined || c2.wordIndex === undefined || c2.wordIndex !== c1.wordIndex + 1)) {
+      return undefined;
+    }
     if (c1.kind === "container" || c1.count < 2 || c2.kind === "inner") return undefined;
     if (c1.kind === "inner") {
       const allowedOuter = c1.unit === "구"

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createNormalPostStore } from "../../../src/content/normal-posts";
-import { dealFormatArm, DEAL_FORMAT_TRIAL_DAYS, DEAL_FORMAT_TRIAL_START } from "../../../src/content/deal-format-trial";
+import { dealFormatArm, DEAL_FORMAT_TRIAL_DAYS, DEAL_FORMAT_TRIAL_HISTORICAL_DAYS, DEAL_FORMAT_TRIAL_START, historicalDealFormatArm } from "../../../src/content/deal-format-trial";
 import { dealCopy, dealTextCopy, linkFirstDealReply } from "../../../src/content/deal-card";
 import { DEAL_DISCLOSURE, DEAL_THEME, dealCandidateValid, dealSlideCount, readDealBatch, saveDealBatch } from "../../../src/content/deal-source";
 import { kstDay } from "../../../src/config/kst";
@@ -33,6 +33,11 @@ test("dealFormatArm counterbalances slot 1 and slot 3 across 8 KST days (Dec 17-
   expect(dealFormatArm(start + DEAL_FORMAT_TRIAL_DAYS * DAY_MS, 3)).toBeUndefined();
   expect(dealFormatArm(Date.parse("2026-12-25T12:00:00+09:00"), 1)).toBeUndefined();
   expect(dealFormatArm(Date.parse("2026-12-25T20:00:00+09:00"), 3)).toBeUndefined();
+  // Historical validator still recognizes records already persisted on 2026-12-25 before rollout (original 14-day window).
+  expect(DEAL_FORMAT_TRIAL_HISTORICAL_DAYS).toBe(14);
+  expect(historicalDealFormatArm(Date.parse("2026-12-25T11:59:00+09:00"), 1)).toBe("card");
+  expect(historicalDealFormatArm(Date.parse("2026-12-25T20:00:00+09:00"), 3)).toBe("text");
+  expect(historicalDealFormatArm(start + DEAL_FORMAT_TRIAL_HISTORICAL_DAYS * DAY_MS, 1)).toBeUndefined();
 
   const counts = { s1Card: 0, s1Text: 0, s3Card: 0, s3Text: 0 };
   for (let day = 0; day < DEAL_FORMAT_TRIAL_DAYS; day++) {
