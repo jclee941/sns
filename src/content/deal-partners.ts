@@ -109,21 +109,26 @@ const hasHangulVariantConflict = (titleBase: string, rowBase: string): boolean =
   return titleHangul.some(w => !isCharSubseq(w, rowCompact)) && rowHangul.some(w => !isCharSubseq(w, titleCompact));
 };
 const ELECTRONICS_ACCESSORY_CUE = /전용|호환|케이스|필름|커버|파우치|충전\s*독|거치대|보호|스트랩|밴드|받침대|리시버|수신기|마우스\s*패드|키캡|이어팁|이어패드|대체품|\bcompatible\b/iu;
-const CONDITION_FORM_ALIAS: ReadonlyMap<string, string> = new Map([
-  ["리퍼비시", "리퍼"], ["리퍼브", "리퍼"], ["refurb", "리퍼"], ["refurbished", "리퍼"],
-  ["전시상품", "전시"], ["전시품", "전시"], ["반품상품", "반품"], ["반품품", "반품"],
-  ["openbox", "반품"], ["used", "중고"],
-  ["벽걸이형", "벽걸이"], ["스탠드형", "스탠드"], ["매립형", "매립"], ["빌트인", "매립"],
-  ["해외직구", "직구"], ["병행수입", "병행"], ["bulk", "벌크"], ["oem", "벌크"],
-  ["본품만", "본체만"],
-]);
 const ELECTRONICS_CONDITION_OR_FORM_CUE =
-  /리퍼비시|리퍼브|리퍼|전시상품|전시품|(?<![가-힣])전시(?![가-힣])|중고|반품상품|반품품|스크래치|벌크|벽걸이형|벽걸이|스탠드형|스탠드|매립형|매립|빌트인|업소용|해외직구|직구|병행수입|병행|렌탈|합본|본체만|본품만|리필|(?<![a-z0-9])(?:b급|refurbished|refurb|openbox|used|bulk|oem)(?![a-z0-9])/giu;
+  /(?<![가-힣])(?:(?:공식|제조사|정품|반품|단순|인증|매장|애플|삼성|엘지)?리퍼(?:비시|브|상품|제품|품)?|(?:매장|진열)?전시(?:상품|제품|품)?|(?:단순)?반품(?:상품|제품|품)|리필(?:팩|용|품|형|캡|통|병|교체)?)(?![가-힣])|(?:해외|미국|중국|일본|독일|유럽|영국|호주)?직구|병행(?:수입)?|벽걸이형?|스탠드형|매립형?|빌트인|중고|스크래치|벌크|업소용|렌탈|합본|본체만|본품만|(?<![a-z0-9])(?:b급|refurbished|refurb|openbox|used|bulk|oem)(?![a-z0-9])/giu;
+const normalizeConditionCue = (raw: string): string => {
+  if (raw.includes("리퍼") || raw.includes("refurb")) return "리퍼";
+  if (raw.includes("전시")) return "전시";
+  if (raw.includes("반품") || raw === "openbox") return "반품";
+  if (raw.includes("중고") || raw === "used") return "중고";
+  if (raw.includes("직구")) return "직구";
+  if (raw.includes("병행")) return "병행";
+  if (raw.includes("벌크") || raw === "bulk" || raw === "oem") return "벌크";
+  if (raw.includes("벽걸이")) return "벽걸이";
+  if (raw.includes("스탠드")) return "스탠드";
+  if (raw.includes("매립") || raw === "빌트인") return "매립";
+  if (raw === "본체만" || raw === "본품만") return "본체만";
+  if (raw.includes("리필")) return "리필";
+  return raw;
+};
 const hasElectronicsConditionConflict = (title: string, rowName: string): boolean => {
   const extract = (text: string) => new Set(
-    (text.normalize("NFKC").toLowerCase().match(ELECTRONICS_CONDITION_OR_FORM_CUE) ?? []).map(
-      token => CONDITION_FORM_ALIAS.get(token) ?? token,
-    ),
+    (text.normalize("NFKC").toLowerCase().match(ELECTRONICS_CONDITION_OR_FORM_CUE) ?? []).map(normalizeConditionCue),
   );
   const a = extract(title), b = extract(rowName);
   return a.size !== b.size || [...a].some(token => !b.has(token));
