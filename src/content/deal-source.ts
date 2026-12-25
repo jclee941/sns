@@ -3,8 +3,8 @@ import { writeFileAtomic } from "../config/atomic-file";
 import { dirname, join } from "node:path";
 import { isRecord as object } from "../config/record";
 import { kstDay as cardPublicationDay } from "../config/kst";
-import { dealPriorityArm, type DealPriorityArm } from "./deal-priority";
-import { dealFormatArm, type DealFormatArm } from "./deal-format-trial";
+import { historicalDealPriorityArm, type DealPriorityArm } from "./deal-priority";
+import { historicalDealFormatArm, type DealFormatArm } from "./deal-format-trial";
 import { hasQuantityPackToken } from "./deal-title-options";
 
 export const DEAL_THEME = "coupang-deal";
@@ -264,10 +264,10 @@ export function dealCandidateValid(value: unknown): value is DealCandidate {
       (DEAL_AUTO_ID.test(value.requestId) || /^deal-(?:\d+|owner-\d{4}-\d{2}-\d{2}-[1-5])$/u.test(value.requestId))) &&
     (value.priorityArm === undefined || value.pinnedReply !== undefined && typeof value.requestId === "string" &&
       dealAutomaticRequest(value.requestId, cardPublicationDay(Date.parse(value.observedAt))) &&
-      value.priorityArm === dealPriorityArm(Date.parse(value.observedAt), dealAutomaticSlot(value.requestId) ?? undefined)) &&
+      value.priorityArm === historicalDealPriorityArm(Date.parse(value.observedAt), dealAutomaticSlot(value.requestId) ?? undefined)) &&
     (value.formatArm === undefined || value.pinnedReply !== undefined && typeof value.requestId === "string" &&
       dealAutomaticRequest(value.requestId, cardPublicationDay(Date.parse(value.observedAt))) &&
-      value.formatArm === dealFormatArm(Date.parse(value.observedAt), dealAutomaticSlot(value.requestId) ?? undefined)) &&
+      value.formatArm === historicalDealFormatArm(Date.parse(value.observedAt), dealAutomaticSlot(value.requestId) ?? undefined)) &&
     Array.isArray(value.products) && value.products.length >= 1 && value.products.length <= DEAL_MAX_PRODUCTS &&
     value.products.every(dealProductValid) && new Set(value.products.map(product => product.productId)).size === value.products.length &&
     (value.pinnedReply === undefined || value.products.length === 1 && value.headlineVariant === undefined &&
@@ -617,7 +617,7 @@ export async function readDealBatch(dataDir: string, accountId: string): Promise
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw new DealError("invalid_deal_batch"); }
   if (!object(value) || value.version !== 1 || value.accountId !== accountId || !instant(value.observedAt) ||
-    value.priorityArm !== undefined && value.priorityArm !== dealPriorityArm(Date.parse(value.observedAt), 2) ||
+    value.priorityArm !== undefined && value.priorityArm !== historicalDealPriorityArm(Date.parse(value.observedAt), 2) ||
     typeof value.batchId !== "string" || !new RegExp(`^deal-${cardPublicationDay(Date.parse(value.observedAt))}-[1-9]\\d*$`).test(value.batchId) ||
     !(value.status === "available" && value.draftId === undefined || value.status === "consumed" &&
       typeof value.draftId === "string" && /^review-eunji-\d{4}-\d{2}-\d{2}-[a-f0-9]{12}$/u.test(value.draftId)) ||

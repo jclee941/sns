@@ -17,7 +17,11 @@ import { cardPublicationDay } from "../../../src/content/card-news-policy";
 
 /** 19:30 KST: the automatic deal is generated only from a batch collected at or after 19:00. */
 const EVENING = Date.parse("2026-11-15T19:30:00+09:00");
-const evening = () => batch(ACCOUNT.id, { observedAt: new Date(EVENING).toISOString() });
+const qualifiedBatch = (extra: Parameters<typeof batch>[1] = {}) => {
+  const base = batch(ACCOUNT.id, extra);
+  return { ...base, products: base.products.map(item => item.salePrice >= 15000 ? item : { ...item, salePrice: 20000 }) };
+};
+const evening = () => qualifiedBatch({ observedAt: new Date(EVENING).toISOString() });
 const update = (text: string, id = 1, owner = 555) => ({ update_id: id, message: { text,
   from: { id: owner }, chat: { id: -123 }, message_thread_id: 42 } });
 const runtime = { account: ACCOUNT, ownerUserIds: ["555"], chatId: "-123", threadId: 5, cardThreadId: 42 };
@@ -102,7 +106,7 @@ test("owner deal ids are current-day only and share the deal grant parser", () =
 test.each([false, true])("request-deal queues once and the minute tick drains only its lane, dedicated lane %s", async dedicated => {
   const world = await graphWorld();
   await appendFile(world.envPath, "SNS_OPERATION_MODE=review\nSNS_DEAL_ENABLED=true\nSNS_CARD_REVIEW_THREAD_ID=42\nSNS_REVIEW_THREAD_ID=5\n");
-  await saveDealBatch(world.dataDir, batch());
+  await saveDealBatch(world.dataDir, qualifiedBatch());
   await writeAutomaticCardPreviewPolicy(world.dataDir, ACCOUNT, false, true);
   const anchors: string[] = [];
   let sequence = 100, renders = 0;
@@ -301,7 +305,7 @@ test.each(["19:16:59", "19:37:10"])("a price-blocked automatic deal is replaced 
   await writeAutomaticCardPreviewPolicy(world.dataDir, ACCOUNT, false, true);
   const at = (time: string) => Date.parse(`2026-11-15T${time}+09:00`), observedAt = new Date(at(collected)).toISOString();
   await saveDealBatch(world.dataDir, batch(ACCOUNT.id, { batchId: "deal-2026-11-15-4", observedAt,
-    products: ["123", "456", "789"].map(id => product(id, { observedAt })) }));
+    products: ["123", "456", "789"].map(id => product(id, { observedAt, salePrice: 20000 })) }));
   const renders: string[][] = [];
   let now = at(collected) + 60_000, sequence = 100, attempt = 0;
   const ports: ReviewCliPorts = {
@@ -417,7 +421,7 @@ test("two peak daily slots (11/19 KST collection -> 12/20 publish) skip 16:00 sl
   const runAt = async (kstTime: string, observedTime: string) => {
     const now = Date.parse(`2026-11-15T${kstTime}+09:00`);
     const observedIso = new Date(Date.parse(`2026-11-15T${observedTime}+09:00`)).toISOString();
-    const base = batch(ACCOUNT.id, { batchId: `deal-2026-11-15-${kstTime.slice(0, 2)}`, observedAt: observedIso });
+    const base = qualifiedBatch({ batchId: `deal-2026-11-15-${kstTime.slice(0, 2)}`, observedAt: observedIso });
     await saveDealBatch(dataDir, { ...base, products: base.products.map(product => ({ ...product, observedAt: observedIso })) });
     return processDealRequest({ dataDir, store, runtime, telegram, now: () => now, automaticDaily: true,
       transport: { timeoutMs: 1000, fetch: async () => Response.json({ ok: false }) },

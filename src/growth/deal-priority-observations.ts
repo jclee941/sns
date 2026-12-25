@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { writeFileAtomic } from "../config/atomic-file";
 import { KST_OFFSET_MS, kstDay } from "../config/kst";
-import { dealPriorityArm, type DealPriorityArm } from "../content/deal-priority";
+import { historicalDealPriorityArm, type DealPriorityArm } from "../content/deal-priority";
 import { readStoredDrafts, type StoredDraft } from "../content/draft-storage";
 import { isRecord as object, threadsId } from "../config/record";
 import { publishedDealLinks } from "./deal-link-evidence";
@@ -12,7 +12,7 @@ import { GrowthDataError, type GrowthSnapshot } from "./growth";
 const HOUR = 3_600_000;
 const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 const measuredAge = (at: number, publication: number) => at - publication >= 24 * HOUR && at - publication < 30 * HOUR;
-const publishedArm = (at: number) => new Date(at + KST_OFFSET_MS).getUTCHours() === 16 ? dealPriorityArm(at, 2) : undefined;
+const publishedArm = (at: number) => new Date(at + KST_OFFSET_MS).getUTCHours() === 16 ? historicalDealPriorityArm(at, 2) : undefined;
 
 interface Observation {
   readonly postId: string;

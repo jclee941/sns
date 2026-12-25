@@ -67,11 +67,12 @@ test.each([9999, 10001])("a one-won change to %d invalidates the entire candidat
 
 test("an unbound option stays out of the preview and a different seller or conflicting price cannot pass", async () => {
   const w = await world(KST("19:55"), [product("123", {
+    salePrice: 20000,
     productUrl: "https://www.coupang.com/vp/products/123?itemId=100&vendorItemId=900",
   })]);
   const item = w.draft.dealCandidate!.products[0]!;
   const drops: string[] = [];
-  const missing = product("456", { itemId: undefined, observedAt: new Date(w.clock.now).toISOString() });
+  const missing = product("456", { salePrice: 20000, itemId: undefined, observedAt: new Date(w.clock.now).toISOString() });
   expect(selectDealProducts([missing, item], [], w.clock.now, (_source, _stage, reason) => drops.push(reason)))
     .toEqual([item]);
   expect(drops).toEqual(["deal_option_unverified"]);

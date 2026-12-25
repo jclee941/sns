@@ -147,7 +147,7 @@ test("familiar replenishable products win ties. Focus can precede heat, never el
   expect(selectDealProducts(choices, [], NOW, undefined, { priorityArm: "standard" })[0]).toEqual(hot);
   const focus = { priorityArm: "focus" as const };
   expect(selectDealProducts(choices, [], NOW, undefined, focus)[0]).toEqual(branded);
-  for (const patch of [{ source: "goldbox" as const }, { salePrice: 4999 }, { salePrice: 50001 },
+  for (const patch of [{ source: "goldbox" as const }, { salePrice: 14999 }, { salePrice: 100001 },
     { categoryName: "유아용품" }, { observedAt: new Date(NOW - DAY).toISOString() }])
     expect(selectDealProducts([hot, { ...branded, ...patch }], [], NOW, undefined, focus)[0]).toEqual(hot);
   const history = [{ createdAt: new Date(NOW - DAY).toISOString(), dealCandidate: batch(ACCOUNT.id, { products: [generic] }) }];
@@ -174,6 +174,19 @@ test("a price replacement retains the batch assignment. Wrong day, arm, slot and
   // Restore valid trial record and verify historical readability stays anchored to observedAt (independent of current wall clock).
   await saveDealBatch(dir, input);
   expect(await readDealBatch(dir, ACCOUNT.id)).toEqual(input);
+  // Pre-rollout 2026-12-25 records saved under the original 14d/28d windows remain valid after early trial end.
+  const dec25s1At = "2026-12-25T03:00:00.000Z"; // 12:00 KST
+  const dec25s2At = "2026-12-25T06:59:00.000Z"; // 15:59 KST
+  const dec25Batch = batch(ACCOUNT.id, { batchId: "deal-2026-12-25-2", observedAt: dec25s2At, priorityArm: "focus",
+    products: [product("25", { observedAt: dec25s2At })] });
+  await saveDealBatch(dir, dec25Batch);
+  expect(await readDealBatch(dir, ACCOUNT.id)).toEqual(dec25Batch);
+  expect(dealCandidateValid({ batchId: "deal-2026-12-25-1", observedAt: dec25s1At, requestId: "deal-auto-2026-12-25-s1",
+    formatArm: "card", products: [product("26", { observedAt: dec25s1At })],
+    pinnedReply: linkFirstDealReply(product("26", { observedAt: dec25s1At })) })).toBe(true);
+  expect(dealCandidateValid({ batchId: "deal-2026-12-25-2", observedAt: dec25s2At, requestId: "deal-auto-2026-12-25-s2",
+    priorityArm: "focus", products: [product("25", { observedAt: dec25s2At })],
+    pinnedReply: linkFirstDealReply(product("25", { observedAt: dec25s2At })) })).toBe(true);
 });
 
 test("pack-ambiguous beverage copy avoids generic margin tips and directs readers to check options in the pinned reply", () => {

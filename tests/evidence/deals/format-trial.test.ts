@@ -225,7 +225,7 @@ test("slot-3 text arm skips card rendering, sends reject-only text preview, bind
 test("slot-1 card arm on Dec 17 renders carousel slides and binds formatArm=card while slot-1 on Dec 18 sends text", async () => {
   const dec17 = await trialGenerationWorld("2026-12-17T11:10:00+09:00");
   const obs17 = new Date("2026-12-17T11:07:00+09:00").toISOString();
-  await saveDealBatch(dec17.root, batch(ACCOUNT.id, { batchId: "deal-2026-12-17-1", observedAt: obs17, products: [product("111", { observedAt: obs17 })] }));
+  await saveDealBatch(dec17.root, batch(ACCOUNT.id, { batchId: "deal-2026-12-17-1", observedAt: obs17, products: [product("111", { observedAt: obs17, salePrice: 20000 })] }));
   expect((await generateCandidate(dec17.ctx, dec17.request("deal-auto-2026-12-17-s1"))).status).toBe("offered");
   expect(dec17.renders()).toBe(1);
   const cardDraft = (await dec17.store.read()).drafts[0]!;
@@ -235,7 +235,7 @@ test("slot-1 card arm on Dec 17 renders carousel slides and binds formatArm=card
 
   const dec18 = await trialGenerationWorld("2026-12-18T11:10:00+09:00");
   const obs18 = new Date("2026-12-18T11:07:00+09:00").toISOString();
-  await saveDealBatch(dec18.root, batch(ACCOUNT.id, { batchId: "deal-2026-12-18-1", observedAt: obs18, products: [product("222", { observedAt: obs18 })] }));
+  await saveDealBatch(dec18.root, batch(ACCOUNT.id, { batchId: "deal-2026-12-18-1", observedAt: obs18, products: [product("222", { observedAt: obs18, salePrice: 20000 })] }));
   expect((await generateCandidate(dec18.ctx, dec18.request("deal-auto-2026-12-18-s1"))).status).toBe("offered");
   expect(dec18.renders()).toBe(0);
   const textDraft = (await dec18.store.read()).drafts[0]!;

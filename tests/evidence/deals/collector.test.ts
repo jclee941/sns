@@ -47,9 +47,9 @@ function syntheticListing() {
   return ["123", "456", "789"].map(id => `<div class="deal-feed-card"><h3 class="deal-card-title"><a href="https://www.coupang.com/vp/products/${id}"><span class="deal-title-text">상품 ${id}</span></a></h3><span class="deal-price-amount">15,600원</span><span class="deal-tag">역대가</span></div>`).join("");
 }
 
-test.each([[17, 15, "focus", "크리넥스 화장지 30롤"], [18, 15, "standard", "스텐 프라이팬"],
-  [17, 11, undefined, "스텐 프라이팬"], [17, 19, undefined, "스텐 프라이팬"]] as const)(
-  "search budget and saved batch agree on the assigned ranking on Dec %d at %d KST", async (day, hour, arm, first) => {
+test.each([[17, 11, undefined, "스텐 프라이팬"], [17, 15, undefined, "스텐 프라이팬"],
+  [18, 15, undefined, "스텐 프라이팬"], [17, 19, undefined, "스텐 프라이팬"]] as const)(
+  "2-slot peak schedule leaves slot-2 priorityArm unassigned on Dec %d at %d KST and keeps hot community items first", async (day, hour, arm, first) => {
     const dataDir = await temporary(), now = Date.parse(`2026-12-${day}T${hour}:07:00+09:00`);
     const titles = ["스텐 프라이팬", "크리넥스 화장지 30롤"];
     const rows = titles.map((title, i) => ({ title, isHot: i === 0, price: "18,000원", mallName: "쿠팡", isEnd: false,
