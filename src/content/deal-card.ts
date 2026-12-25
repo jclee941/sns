@@ -103,9 +103,9 @@ export function dealFacts(product: DealProduct, offer: { readonly unitPrice: str
 }
 
 export const DEAL_SINGLE_POINTERS: readonly [string, ...string[]] = [
-  "지금 가격이랑 옵션은 고정댓글에서 확인해 봐.",
-  "고정댓글에 이 구성으로 가는 링크 남겼어.",
-  "고정댓글 링크에서 결제 전에 가격 한 번 봐줘.",
+  "지금 가격이랑 옵션은 고정댓글 링크에서 바로 확인해 봐.",
+  "고정댓글에 이 구성 그대로 가는 링크 남겨뒀어.",
+  "고정댓글 링크에서 결제 전에 최종 가격 한 번 확인해 봐.",
   "이 옵션은 고정댓글 링크에서 바로 볼 수 있어.",
 ];
 /** The closing question changes from post to post (2026-11-30: seven deal captions in a row ended the same way); the batch
@@ -113,24 +113,24 @@ export const DEAL_SINGLE_POINTERS: readonly [string, ...string[]] = [
 export const DEAL_CLOSING_QUESTIONS: Readonly<Record<1 | 2 | 3, readonly [string, ...string[]]>> = {
   // Owner 2026-12-08: natural Threads-user tone for electronics & deep-discount hot deals. Since 2026-12-10 the post states no
   // saving, so no question presumes one.
-  1: ["이거 평소에도 쟁여두고 쓰는 사람 있어?", "비슷한 제품 중에 다들 뭐 정착해서 써?", "이 가격대면 바로 쟁여둘 만해 보여?"],
+  1: ["이거 평소에도 쟁여두고 쓰는 사람 있어?", "비슷한 제품 중에 다들 뭐 정착해서 써?", "이 정도 조건이면 장바구니 바로 담을 만해?"],
   2: ["1번이랑 2번 중에 지금 필요한 거 있어?", "둘 중에 먼저 장바구니 넣을 건 몇 번이야?", "둘 중에 더 끌리는 건 몇 번?"],
   3: ["이 중에 지금 제일 필요한 건 몇 번이야?", "셋 중에 하나만 쟁인다면 뭐 고를래?", "이 중에 눈여겨보던 거 있어?"],
 };
 export const DEAL_FOOD_CLOSING_QUESTIONS: readonly [string, ...string[]] = [
-  "이런 건 쟁여두면 은근 금방 먹지 않아?",
-  "집에 쟁여두는 간식이나 음료 뭐 있어?",
-  "이 단가면 한 박스 들여둘 만해 보여?",
-  "요즘 마트 장볼 때 이거 얼마쯤 하더라?",
+  "이런 건 한 번 들여두면 은근 금방 먹지 않아?",
+  "집에 떨어지지 않게 쟁여두는 간식이나 음료 뭐 있어?",
+  "이 단가면 한 박스 미리 채워둘 만해 보여?",
+  "요즘 마트 장볼 때 이거 보통 얼마쯤 하더라?",
 ];
 export const DEAL_LIVING_CLOSING_QUESTIONS: readonly [string, ...string[]] = [
   "자취하면서 제일 자주 떨어지는 생필품이 뭐야?",
   "이 브랜드 평소에도 정착해서 쓰는 사람 있어?",
   "생필품은 떨어지기 전에 미리 쟁여두는 편이야?",
-  "이 가격대면 바로 장바구니 담아둘 만해 보여?",
+  "이 조건이면 지금 미리 채워둘 만해 보여?",
 ];
 export const DEAL_ELECTRONICS_CLOSING_QUESTIONS: readonly [string, ...string[]] = [
-  "이 라인업 써본 사람 만족도 어때?",
+  "이 라인업 실제로 써본 사람 만족도 어때?",
   "비슷한 가격대에 더 추천하는 모델 있어?",
   "지금 장바구니에 담아둔 거랑 비교하면 어때?",
   "가성비 쪽으로 볼 때 이 스펙이면 괜찮아 보여?",
@@ -150,7 +150,7 @@ function closingQuestion(count: number, batchId: string, electronics = false, pr
   return pickByBatch(options, batchId);
 }
 
-/** One shopping consideration, grounded in the exact pack or the product's use. No invented comparisons or ownership. */
+/** One shopping consideration, grounded in the verified pack, delivery or product use. No invented comparisons or ownership. */
 function buyingReason(product: DealProduct, offer: ReturnType<typeof dealDisplayOffer>): string {
   const family = dealProductFamily(product);
   const pieces = offer?.pieces;
@@ -160,35 +160,75 @@ function buyingReason(product: DealProduct, offer: ReturnType<typeof dealDisplay
     if (share) return `${share}명이 나누면 한 사람당 ${pieces.count / share}${pieces.unit}씩이야.`;
   }
   switch (family) {
-    case "tissue": return "한 번에 쟁여두면 자주 안 사도 되니까 수납할 자리만 체크해 봐.";
-    case "detergent": return "자주 쓰는 세제라면 평소 한 통에 얼마 주고 샀는지 비교해 봐.";
-    case "battery": return "리모컨이나 시계에 쓸 거면 배터리 규격부터 맞춰 봐.";
-    case "kitchen_supply": return "자주 꺼내 쓰는 거라면 평소 쓰는 크기랑 비교해 봐.";
-    case "body_hair": return "매일 쓰는 거라면 집에 남은 양이랑 이번 구성부터 비교해 봐.";
-    case "oral_care": return "회사랑 집에 따로 두고 쓸 거면 구성부터 봐봐.";
+    case "tissue":
+      return pieces ? `${pieces.count}${pieces.unit} 대용량이라 쟁여두면 한동안 신경 안 써도 돼. 품절 전에 고정댓글 링크에서 구성 봐봐.`
+        : "휴지나 물티슈는 떨어질 때쯤 급하게 사면 손해더라. 고정댓글 링크에서 매수랑 옵션부터 확인해 봐.";
+    case "detergent":
+      return offer ? `${offer.pack} 기준이라 자주 쓰는 세제면 고정댓글 링크에서 평소 사던 한 통 값이랑 바로 비교해 봐.`
+        : "자주 쓰는 세제는 용량이랑 리필 여부에 따라 체감가가 달라서 고정댓글 링크에서 옵션부터 확인해 봐.";
+    case "battery": return "리모컨이나 무선 마우스용으로 쟁여두기 좋은 구성이라 규격 맞으면 고정댓글 링크에서 바로 봐봐.";
+    case "kitchen_supply": return "매일 꺼내 쓰는 주방 소모품이라 평소 쓰던 사이즈랑 맞는지 고정댓글 링크에서 구성 확인해 봐.";
+    case "body_hair":
+      return offer ? `매일 쓰는 용품이라 ${offer.pack} 구성이면 한동안 넉넉해. 고정댓글 링크에서 향이랑 옵션 바로 확인해 봐.`
+        : "매일 쓰는 용품은 용량 대비 체감가가 중요해서 고정댓글 링크에서 세부 옵션부터 확인해 봐.";
+    case "oral_care":
+      return offer ? `${offer.pack} 묶음이라 집이랑 회사에 나눠 두기 딱 좋아. 고정댓글 링크에서 구성 확인해 봐.`
+        : "집이랑 회사에 따로 두고 쓰기 좋은 품목이라 고정댓글 링크에서 수량이랑 옵션부터 봐봐.";
     case "water":
-      return offer ? "집에 두고 마실 거면 평소 마트 한 병 값이랑 비교해 봐." : "옵션마다 용량이랑 개수가 다르니까 고정댓글 링크에서 구성부터 확인해 봐.";
+      return offer ? `무겁게 마트에서 안 들고 와도 되는 ${offer.pack} 구성이라 평소 한 병 값이랑 고정댓글에서 바로 비교해 봐.`
+        : "옵션마다 용량이랑 개수가 다르니까 고정댓글 링크에서 구성부터 확인해 봐.";
     case "beverage":
-      return offer ? "냉장고에 채워둘 거면 평소 마트 개당 값이랑 비교해 봐." : "옵션마다 용량이랑 개수가 다르니까 고정댓글 링크에서 구성부터 확인해 봐.";
-    case "ramen_noodle": return "야식이나 주말 한 끼용으로 쟁여둘 거면 평소 마트 묶음 값이랑 비교해 봐.";
-    case "snack": return "간식으로 쟁여두기 전에 유통기한이랑 들어 있는 개수부터 확인해 봐.";
-    case "pantry_meal": return "집밥이나 자취 반찬으로 쟁여둘 거면 보관 방법이랑 용량부터 확인해 봐.";
-    case "tableware": return "식기 한 번에 맞출 거면 자주 쓰는 그릇이 몇 개씩인지 봐봐.";
-    case "cookware": return "집에서 쓰는 화구랑 잘 맞는지 먼저 확인해 봐.";
-    case "mouse": return "회사에서 오래 쓸 거면 지금 쓰는 마우스랑 크기부터 비교해 봐.";
-    case "printer": return "집에서 자주 뽑을 거면 소모품 값까지 같이 보면 고르기 편해.";
-    case "heating": return "놓을 자리가 정해져 있으면 가로세로 길이부터 맞춰 봐.";
-    case "vacuum": return "침대 밑까지 청소하려면 바닥이랑 침대 사이 높이부터 재 봐.";
-    case "camera": return "설치할 자리에서 어디까지 보여야 하는지 정하고 화각을 비교해 봐.";
-    case "monitor": return "책상 깊이에 따라 보기 편한 화면 크기가 달라서 거리부터 재 봐.";
-    case "keyboard": return "사무실에서 쓸 거면 키 배열이랑 소음도 같이 봐줘.";
-    case "audio": return "출퇴근용이면 무게랑 착용감부터 비교해 봐.";
-    case "charger": case "storage": return "쓰는 기기랑 단자가 맞는지 먼저 확인해 봐.";
-    case "bedding": case "storage_box": return "줄자로 필요한 자리부터 재두면 사이즈 고르기 편해.";
+      return offer ? `냉장고에 채워두기 좋은 ${offer.pack} 구성이라 평소 편의점이나 마트 값이랑 고정댓글에서 비교해 봐.`
+        : "옵션마다 용량이랑 개수가 다르니까 고정댓글 링크에서 구성부터 확인해 봐.";
+    case "ramen_noodle":
+      return offer ? `야식이나 주말 한 끼로 딱인 ${offer.pack} 묶음이라 평소 마트 봉지 값이랑 고정댓글에서 바로 비교해 봐.`
+        : "야식이나 주말 한 끼용으로 쟁여두기 좋으니까 고정댓글 링크에서 묶음 수량부터 확인해 봐.";
+    case "snack":
+      return offer ? `${offer.pack} 구성이라 간식으로 쟁여두기 좋아. 고정댓글 링크에서 맛 옵션이랑 유통기한 안내 확인해 봐.`
+        : "간식으로 쟁여두기 전에 고정댓글 링크에서 들어 있는 개수랑 맛 옵션부터 확인해 봐.";
+    case "pantry_meal":
+      return offer ? `${offer.pack} 구성이라 자취 반찬이나 한 끼로 쟁여두기 좋아. 고정댓글 링크에서 보관 방법이랑 상세 구성 봐봐.`
+        : "집밥이나 자취 반찬으로 챙겨두기 좋으니까 고정댓글 링크에서 용량이랑 보관 방법부터 확인해 봐.";
+    case "tableware": return "식기 한 번에 맞추거나 바꿔둘 타이밍이면 고정댓글 링크에서 구성품 개수랑 사이즈 확인해 봐.";
+    case "cookware": return "인덕션이랑 가스레인지 호환 여부부터 코팅 스펙까지 고정댓글 링크에서 바로 확인해 봐.";
+    case "mouse": return "손에 맞는 무게랑 버튼 배열이 중요해서 고정댓글 링크에서 실물 스펙이랑 후기부터 봐봐.";
+    case "printer": return "본체 값만큼 잉크나 토너 유지비도 중요해서 고정댓글 링크에서 호환 소모품까지 같이 확인해 봐.";
+    case "heating": return "놓을 자리 크기랑 소비전력만 맞으면 바로 쓰기 좋으니까 고정댓글 링크에서 상세 치수 확인해 봐.";
+    case "vacuum": return "무게랑 흡입력에 배터리 사용 시간까지 고정댓글 링크에서 상세 스펙 한 번 보고 결정해 봐.";
+    case "camera": return "화각이랑 저장 방식이 용도에 맞는지 고정댓글 링크에서 상세 스펙부터 바로 확인해 봐.";
+    case "monitor": return "책상 깊이에 맞는 화면 크기랑 주사율 스펙이 중요해서 고정댓글 링크에서 상세 표부터 봐봐.";
+    case "keyboard": return "축 종류랑 키 배열이 취향에 맞는지 고정댓글 링크에서 타건 후기랑 옵션부터 확인해 봐.";
+    case "audio": return "출퇴근용으로 무게랑 노이즈캔슬링 스펙이 맞는지 고정댓글 링크에서 후기랑 같이 봐봐.";
+    case "charger": case "storage": return "쓰는 기기 출력이나 단자 규격이랑 맞는지 고정댓글 링크에서 호환 표부터 바로 확인해 봐.";
+    case "bedding": case "storage_box": return "침대나 수납 자리 치수만 맞으면 바로 쓰기 좋으니까 고정댓글 링크에서 사이즈 옵션 확인해 봐.";
   }
-  if (isElectronicsDealProduct(product)) return "같은 라인업도 세부 모델마다 스펙 차이가 커서 링크에서 모델명 끝까지 봐줘.";
-  if (offer) return "옵션별로 단가 차이가 크니까 링크에서 이 구성 그대로 맞는지 확인해 봐.";
-  return "옵션에 따라 가격 차이가 크니까 링크 들어가서 구성부터 확인해 봐.";
+  if (isElectronicsDealProduct(product)) {
+    return "같은 라인업도 세부 모델마다 스펙 차이가 꽤 커. 고정댓글 링크에서 모델명 끝자리랑 후기까지 꼭 확인해 봐.";
+  }
+  if (pieces) {
+    if (product.isRocket === true) return `${offer.pack} 묶음에 로켓배송까지 붙은 구성이라 자주 쓰는 품목이면 고정댓글 링크에서 바로 확인해 봐.`;
+    if (product.isFreeShipping === true) return `${offer.pack} 묶음에 무료배송 조건이라 평소 사던 단가랑 고정댓글 링크에서 바로 비교해 봐.`;
+    return `${offer.pack} 묶음 기준이라 평소 사던 단가랑 고정댓글 링크에서 바로 비교해 봐.`;
+  }
+  if (offer) return `${offer.pack} 용량 기준이라 평소 장볼 때 사던 가격대랑 고정댓글 링크에서 바로 비교해 봐.`;
+  if (isFoodDealProduct(product)) {
+    if (product.isRocket === true) return "로켓배송으로 바로 받아볼 수 있어서 장보기 귀찮을 때 챙겨두기 좋아. 고정댓글 링크에서 용량이랑 후기 확인해 봐.";
+    return "간편하게 쟁여두기 좋은 식품이라 고정댓글 링크에서 용량이랑 상세 구성부터 확인해 봐.";
+  }
+  if (dealTopicTag([product]) === "자취템") {
+    if (product.isRocket === true) return "자취방에서 자주 쓰는 생활템에 로켓배송 조건이라 필요했으면 고정댓글 링크에서 옵션부터 봐봐.";
+    return "자취방에서 자주 쓰게 되는 생활템이라 고정댓글 링크에서 상세 옵션이랑 후기부터 확인해 봐.";
+  }
+  if (product.isRocket === true && product.isFreeShipping === true) {
+    return "로켓배송에 무료배송 조건까지 붙어서 필요하던 품목이면 고정댓글 링크에서 실물 후기랑 옵션 바로 봐봐.";
+  }
+  if (product.isRocket === true) {
+    return "로켓배송으로 바로 받아볼 수 있는 품목이라 고민하던 거면 고정댓글 링크에서 옵션이랑 후기 확인해 봐.";
+  }
+  if (product.isFreeShipping === true) {
+    return "무료배송 조건이라 부담 없이 보기 좋아. 고정댓글 링크에서 상세 옵션이랑 실사용 후기 확인해 봐.";
+  }
+  return "인기 옵션은 금방 빠지는 편이라 필요하던 품목이면 고정댓글 링크에서 상세 구성이랑 후기부터 확인해 봐.";
 }
 
 export function dealCopy(products: readonly DealProduct[], batchId: string, candidateAt?: number): DealCopy {

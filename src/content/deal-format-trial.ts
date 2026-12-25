@@ -1,8 +1,10 @@
 import { kstDayIndex } from "../config/kst";
 
-/** Two full KST weeks counterbalance each weekday across slots 1 (12:00) and 3 (20:00). Slot 2 (16:00) stays untouched. */
+/** Ended early after 8 KST days (2026-12-17..2026-12-24): text arm CTR lagged card by -62%, so 2026-12-25+ returns to card-only.
+ *  Frozen historical window: `dealCandidateValid` and `readDealFormatObservations` validate saved `formatArm` values
+ *  against the record's immutable `observedAt`/`publishedAt`, so keep 2026-12-17..2026-12-24 assignments intact. */
 export const DEAL_FORMAT_TRIAL_START = "2026-12-17";
-export const DEAL_FORMAT_TRIAL_DAYS = 14;
+export const DEAL_FORMAT_TRIAL_DAYS = 8;
 const startDay = kstDayIndex(Date.parse(DEAL_FORMAT_TRIAL_START + "T00:00:00+09:00"));
 export type DealFormatArm = "card" | "text";
 

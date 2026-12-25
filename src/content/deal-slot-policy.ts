@@ -2,10 +2,10 @@ import { cardPublicationDay } from "./card-news-policy";
 import { DEAL_THEME, dealAutomaticRequest, dealAutomaticSlot } from "./deal-source";
 import type { NormalDraft } from "./normal-posts";
 
-/** Owner 2026-12-08: up to three automatic deal slots per KST day (12:00, 16:00, 20:00), with collection eligibility starting one hour earlier. The regular queue starts at :59. */
+/** Two peak automatic deal slots per KST day (12:00, 20:00), with collection eligibility starting one hour earlier.
+ *  The 16:00 slot (slot 2) is retired from automatic scheduling; `dealSlotPublishHour` and `dealAutomaticSlot` keep s2 readable for historical records. */
 export const DEAL_AUTO_SLOTS = [
   { slot: 1, collectHour: 11, publishHour: 12 },
-  { slot: 2, collectHour: 15, publishHour: 16 },
   { slot: 3, collectHour: 19, publishHour: 20 },
 ] as const;
 

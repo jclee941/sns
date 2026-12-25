@@ -411,7 +411,7 @@ test("a replacement batch whose only leftover fails the price floor queues no do
   expect(await dealRequests(dataDir, runtime).read()).toEqual([]);
 });
 
-test("three daily slots (11/15/19 KST collection) queue independent requests and rejected owner deals can be replaced", async () => {
+test("two peak daily slots (11/19 KST collection -> 12/20 publish) skip 16:00 slot 2 and rejected owner deals can be replaced", async () => {
   const dataDir = await temporary(), store = createNormalPostStore(dataDir, ACCOUNT.id), queue = dealRequests(dataDir, runtime);
   const generated: string[] = [];
   const runAt = async (kstTime: string, observedTime: string) => {
@@ -427,11 +427,12 @@ test("three daily slots (11/15/19 KST collection) queue independent requests and
   expect(await runAt("10:59:00", "10:50:00")).toEqual({ status: "no_action", reason: "no_deal_request" });
   expect(await runAt("11:30:00", "10:59:00")).toEqual({ status: "no_action", reason: "no_deal_request" });
   expect((await runAt("11:30:00", "11:10:00")).status).toBe("offered");
+  // Slot 2 (16:00) is retired: once slot 1 is covered, afternoon batches do not queue a second automatic slot.
   expect(await runAt("15:30:00", "14:50:00")).toEqual({ status: "no_action", reason: "no_deal_request" });
-  expect((await runAt("15:30:00", "15:10:00")).status).toBe("offered");
+  expect(await runAt("15:30:00", "15:10:00")).toEqual({ status: "no_action", reason: "no_deal_request" });
   expect(await runAt("19:30:00", "18:50:00")).toEqual({ status: "no_action", reason: "no_deal_request" });
   expect((await runAt("19:30:00", "19:10:00")).status).toBe("offered");
-  expect(generated).toEqual(["deal-auto-2026-11-15-s1", "deal-auto-2026-11-15-s2", "deal-auto-2026-11-15-s3"]);
+  expect(generated).toEqual(["deal-auto-2026-11-15-s1", "deal-auto-2026-11-15-s3"]);
 
   // Owner request replacement after a rejected done owner draft is admitted (regression for dealGenerationGate).
   const w = await dealWorld(false, false, true, Date.parse("2026-11-16T08:00:00+09:00"));

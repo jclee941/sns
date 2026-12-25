@@ -86,8 +86,10 @@ test("format trial records both slot 1 and slot 3 on the same KST day at 24-30h 
   const ledger = await Bun.file(join(dir, `deal-format-observations-${ACCOUNT.id}.json`)).text();
   expect(ledger).not.toContain("https://");
 
-  // Report drops automatically after the 14-day trial + 2 maturity days (Dec 30 + 2d = Jan 1; absent on Jan 2).
-  expect((await readDealReport(account(dir), Date.parse("2027-01-02T09:00:00+09:00"), null)).partners.join("\n"))
+  // Report stays visible through Dec 26 (8-day trial ending Dec 24 + 2 maturity days) and drops automatically on Dec 27.
+  expect((await readDealReport(account(dir), Date.parse("2026-12-26T09:00:00+09:00"), null)).partners.join("\n"))
+    .toContain("12/20시 형식 실험");
+  expect((await readDealReport(account(dir), Date.parse("2026-12-27T09:00:00+09:00"), null)).partners.join("\n"))
     .not.toContain("12/20시 형식 실험");
 });
 

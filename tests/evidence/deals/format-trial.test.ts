@@ -24,16 +24,17 @@ import { batch, priceWorker, product, temporary } from "./fixture";
 
 const DAY_MS = 86_400_000;
 
-test("dealFormatArm counterbalances slot 1 and slot 3 across 14 KST days and leaves slot 2 and out-of-window untouched", () => {
+test("dealFormatArm counterbalances slot 1 and slot 3 across 8 KST days (Dec 17-24), ends Dec 25+, and keeps historical records valid", () => {
   const start = Date.parse(`${DEAL_FORMAT_TRIAL_START}T12:00:00+09:00`);
-  expect(DEAL_FORMAT_TRIAL_DAYS).toBe(14);
+  expect(DEAL_FORMAT_TRIAL_DAYS).toBe(8);
   expect(dealFormatArm(start - DAY_MS, 1)).toBeUndefined();
   expect(dealFormatArm(start - DAY_MS, 3)).toBeUndefined();
   expect(dealFormatArm(start + DEAL_FORMAT_TRIAL_DAYS * DAY_MS, 1)).toBeUndefined();
   expect(dealFormatArm(start + DEAL_FORMAT_TRIAL_DAYS * DAY_MS, 3)).toBeUndefined();
+  expect(dealFormatArm(Date.parse("2026-12-25T12:00:00+09:00"), 1)).toBeUndefined();
+  expect(dealFormatArm(Date.parse("2026-12-25T20:00:00+09:00"), 3)).toBeUndefined();
 
   const counts = { s1Card: 0, s1Text: 0, s3Card: 0, s3Text: 0 };
-  const weekdayArms = new Map<number, Set<string>>();
   for (let day = 0; day < DEAL_FORMAT_TRIAL_DAYS; day++) {
     const at = start + day * DAY_MS;
     const s1 = dealFormatArm(at, 1), s2 = dealFormatArm(at, 2), s3 = dealFormatArm(at, 3);
@@ -42,16 +43,35 @@ test("dealFormatArm counterbalances slot 1 and slot 3 across 14 KST days and lea
     expect(s1).not.toBe(s3);
     if (day === 0) { expect(s1).toBe("card"); expect(s3).toBe("text"); }
     if (day === 1) { expect(s1).toBe("text"); expect(s3).toBe("card"); }
+    if (day === 7) { expect(s1).toBe("text"); expect(s3).toBe("card"); }
     if (s1 === "card") counts.s1Card++; else if (s1 === "text") counts.s1Text++;
     if (s3 === "card") counts.s3Card++; else if (s3 === "text") counts.s3Text++;
-    const weekday = new Date(at + 9 * 3_600_000).getUTCDay();
-    const seen = weekdayArms.get(weekday) ?? new Set<string>();
-    seen.add(`${s1}/${s3}`);
-    weekdayArms.set(weekday, seen);
+
+    // Every historical Dec 17..24 saved candidate retains valid formatArm verification.
+    const date = kstDay(at);
+    const observedAt = new Date(at).toISOString();
+    const item = product("123", { observedAt, name: "크리넥스 화장지, 30롤", salePrice: 20900 });
+    for (const [slot, arm] of [[1, s1], [3, s3]] as const) {
+      expect(dealCandidateValid({
+        batchId: `deal-${date}-${slot}`, observedAt, products: [item],
+        requestId: `deal-auto-${date}-s${slot}`, pinnedReply: linkFirstDealReply(item), formatArm: arm,
+      })).toBe(true);
+    }
   }
-  expect(counts).toEqual({ s1Card: 7, s1Text: 7, s3Card: 7, s3Text: 7 });
-  expect(weekdayArms.size).toBe(7);
-  for (const seen of weekdayArms.values()) expect(seen).toEqual(new Set(["card/text", "text/card"]));
+  expect(counts).toEqual({ s1Card: 4, s1Text: 4, s3Card: 4, s3Text: 4 });
+});
+
+test("after Dec 24 (2026-12-25+) slots 1 and 3 revert to card-only generation without formatArm", async () => {
+  const dec25 = await trialGenerationWorld("2026-12-25T19:10:00+09:00");
+  const obs25 = new Date("2026-12-25T19:07:00+09:00").toISOString();
+  await saveDealBatch(dec25.root, batch(ACCOUNT.id, { batchId: "deal-2026-12-25-3", observedAt: obs25,
+    products: [product("333", { observedAt: obs25, salePrice: 20900 })] }));
+  expect((await generateCandidate(dec25.ctx, dec25.request("deal-auto-2026-12-25-s3"))).status).toBe("offered");
+  expect(dec25.renders()).toBe(1);
+  const draft = (await dec25.store.read()).drafts[0]!;
+  expect(draft.dealCandidate?.formatArm).toBeUndefined();
+  expect(draft.ownerReview?.slides).toHaveLength(3);
+  expect(ownerReviewValid(draft)).toBe(true);
 });
 
 test("dealTextCopy builds a grounded disclosure-first text post without commas, affiliate URLs or community names", () => {

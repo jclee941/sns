@@ -13,8 +13,8 @@ import { mediaIdFromCode } from "../../../src/engagement/web-api-contracts";
 import { ownerReviewValid, reviewTransitionAllowed } from "../../../src/review/review";
 import { automaticCardEligible, automaticDealEligible, cardAutoPublishOf } from "../../../src/review/card-auto-policy";
 import { automaticCardQueue } from "../../../src/review/card-auto-dispatch";
-import { dealAutoPublishEnabled, dealCardSpacing, dealDealSpacing, dealGenerationGate, dealImmediate,
-  dealPostingWindow, dealPriceChangedIds, dealSlotPublishWait } from "../../../src/content/deal-publication-policy";
+import { activeDealSlot, DEAL_AUTO_SLOTS, dealAutoPublishEnabled, dealCardSpacing, dealDealSpacing, dealGenerationGate, dealImmediate,
+  dealPostingWindow, dealPriceChangedIds, dealSlotCheckAt, dealSlotPublishHour, dealSlotPublishWait } from "../../../src/content/deal-publication-policy";
 import { recordButtonDecision } from "../../../src/review/review-buttons";
 import { callbackData } from "../../../src/review/review-callback";
 import { startApprovedDispatchWorker } from "../../../src/review/approved-dispatch-cli";
@@ -848,6 +848,20 @@ test("automatic deals use the 12:00-01:00 KST window, enforce 12:00/16:00/20:00 
     start: Date.parse("2026-11-15T12:00:00+09:00"), end: Date.parse("2026-11-16T01:00:00+09:00") });
   expect(dealPostingWindow(Date.parse("2026-11-16T00:59:59+09:00"))).not.toBeNull();
   expect(dealPostingWindow(Date.parse("2026-11-16T01:00:00+09:00"))).toBeNull();
+
+  expect(DEAL_AUTO_SLOTS).toEqual([
+    { slot: 1, collectHour: 11, publishHour: 12 },
+    { slot: 3, collectHour: 19, publishHour: 20 },
+  ]);
+  expect(activeDealSlot(Date.parse("2026-11-15T10:59:59+09:00"))).toBeNull();
+  expect(activeDealSlot(Date.parse("2026-11-15T11:00:00+09:00"))?.slot).toBe(1);
+  expect(activeDealSlot(Date.parse("2026-11-15T15:30:00+09:00"))?.slot).toBe(1);
+  expect(activeDealSlot(Date.parse("2026-11-15T19:00:00+09:00"))?.slot).toBe(3);
+  expect(dealSlotPublishHour("deal-auto-2026-11-15-s1")).toBe(12);
+  expect(dealSlotPublishHour("deal-auto-2026-11-15-s2")).toBe(16);
+  expect(dealSlotPublishHour("deal-auto-2026-11-15-s3")).toBe(20);
+  expect(dealSlotPublishHour("deal-auto-2026-11-15")).toBe(20);
+  expect(dealSlotCheckAt("deal-auto-2026-11-15-s2", "2026-11-15")).toBe(Date.parse("2026-11-15T15:50:00+09:00"));
 
   expect(dealSlotPublishWait("deal-auto-2026-11-15-s1", Date.parse("2026-11-15T11:59:00+09:00")))
     .toBe(Date.parse("2026-11-15T12:00:00+09:00"));

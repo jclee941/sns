@@ -1,10 +1,10 @@
 import { kstDayIndex } from "../config/kst";
 
-/** Four full KST weeks balance each weekday twice per arm in the same 16:00 slot.
- *  Frozen historical window: `dealCandidateValid` and `readDealBatch` validate saved `priorityArm` values
- *  against the record's immutable `observedAt`, so never alter or delete these constants after the trial ends. */
+/** Ended early after 8 KST days (2026-12-17..2026-12-24) when the 16:00 automatic slot was retired.
+ *  Frozen historical window: `dealCandidateValid`, `readDealBatch`, and `readDealPriorityObservations` validate saved
+ *  `priorityArm` values against the record's immutable `observedAt`/`publishedAt`, so keep 2026-12-17..2026-12-24 intact. */
 export const DEAL_PRIORITY_START = "2026-12-17";
-export const DEAL_PRIORITY_DAYS = 28;
+export const DEAL_PRIORITY_DAYS = 8;
 const startDay = kstDayIndex(Date.parse(DEAL_PRIORITY_START + "T00:00:00+09:00"));
 export type DealPriorityArm = "standard" | "focus";
 
