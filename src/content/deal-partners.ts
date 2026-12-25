@@ -110,7 +110,7 @@ const hasHangulVariantConflict = (titleBase: string, rowBase: string): boolean =
 };
 const ELECTRONICS_ACCESSORY_CUE = /전용|호환|케이스|필름|커버|파우치|충전\s*독|거치대|보호|스트랩|밴드|받침대|리시버|수신기|마우스\s*패드|키캡|이어팁|이어패드|대체품|\bcompatible\b/iu;
 const ELECTRONICS_CONDITION_OR_FORM_CUE =
-  /(?<![가-힣])(?:(?:공식|제조사|정품|반품|단순|인증|매장|애플|삼성|엘지)리퍼|리퍼(?:비시|브|상품|품)?|(?:매장|진열)?전시(?:상품|품)?|(?:단순)?반품(?:상품|품)|(?:해외|미국|중국|일본|독일|유럽|영국|호주)?직구|병행(?:수입)?|리필(?:팩|용|품|형|캡|통|병|교체)?|벽걸이형?|스탠드형?|매립형?|빌트인|중고|스크래치|벌크|업소용|렌탈|합본|본체만|본품만)(?![가-힣])|(?<![a-z0-9])(?:b급|refurbished|refurb|openbox|used|bulk|oem)(?![a-z0-9])/giu;
+  /(?<![가-힣])(?:(?:공식|제조사|정품|반품|단순|인증|매장|애플|삼성|엘지)?리퍼(?:비시|브|상품|제품|품)?|(?:매장|진열)?전시(?:상품|제품|품)?|(?:단순)?반품(?:상품|제품|품)|리필(?:팩|용|품|형|캡|통|병|교체)?)(?![가-힣])|(?:해외|미국|중국|일본|독일|유럽|영국|호주)?직구|병행(?:수입)?|벽걸이형?|스탠드형|매립형?|빌트인|중고|스크래치|벌크|업소용|렌탈|합본|본체만|본품만|(?<![a-z0-9])(?:b급|refurbished|refurb|openbox|used|bulk|oem)(?![a-z0-9])/giu;
 const normalizeConditionCue = (raw: string): string => {
   if (raw.includes("리퍼") || raw.includes("refurb")) return "리퍼";
   if (raw.includes("전시")) return "전시";
