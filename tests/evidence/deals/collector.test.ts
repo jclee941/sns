@@ -31,7 +31,7 @@ function fakePartners(options: { readonly idsByTitle?: ReadonlyMap<string, strin
         throw new PartnersApiError("partners_search_budget");
       if (options.empty) return [];
       const id = options.idsByTitle?.get(keyword) ?? /\d+/u.exec(keyword)?.[0] ?? "123";
-      return [{ productId: id, itemId: options.itemId ?? "100", price: options.price ?? 10000,
+      return [{ productId: id, itemId: options.itemId ?? "100", price: options.price ?? 15600,
         name: options.names?.get(keyword) ?? (/^\d+$/u.test(keyword) ? `상품 ${keyword}` : keyword),
         imageUrl: `https://thumbnail.coupangcdn.com/${id}.jpg` }];
     },
@@ -44,12 +44,12 @@ function fakePartners(options: { readonly idsByTitle?: ReadonlyMap<string, strin
   return { partners: () => api, searches, links };
 }
 function syntheticListing() {
-  return ["123", "456", "789"].map(id => `<div class="deal-feed-card"><h3 class="deal-card-title"><a href="https://www.coupang.com/vp/products/${id}"><span class="deal-title-text">상품 ${id}</span></a></h3><span class="deal-price-amount">10,000원</span><span class="deal-tag">역대가</span></div>`).join("");
+  return ["123", "456", "789"].map(id => `<div class="deal-feed-card"><h3 class="deal-card-title"><a href="https://www.coupang.com/vp/products/${id}"><span class="deal-title-text">상품 ${id}</span></a></h3><span class="deal-price-amount">15,600원</span><span class="deal-tag">역대가</span></div>`).join("");
 }
 
-test.each([[17, 15, "focus", "크리넥스 화장지 30롤"], [18, 15, "standard", "스텐 프라이팬"],
-  [17, 11, undefined, "스텐 프라이팬"], [17, 19, undefined, "스텐 프라이팬"]] as const)(
-  "search budget and saved batch agree on the assigned ranking on Dec %d at %d KST", async (day, hour, arm, first) => {
+test.each([[17, 11, undefined, "스텐 프라이팬"], [17, 15, undefined, "스텐 프라이팬"],
+  [18, 15, undefined, "스텐 프라이팬"], [17, 19, undefined, "스텐 프라이팬"]] as const)(
+  "2-slot peak schedule leaves slot-2 priorityArm unassigned on Dec %d at %d KST and keeps hot community items first", async (day, hour, arm, first) => {
     const dataDir = await temporary(), now = Date.parse(`2026-12-${day}T${hour}:07:00+09:00`);
     const titles = ["스텐 프라이팬", "크리넥스 화장지 30롤"];
     const rows = titles.map((title, i) => ({ title, isHot: i === 0, price: "18,000원", mallName: "쿠팡", isEnd: false,
@@ -81,7 +81,10 @@ test("evening collection refills empty supply without bypassing source spacing a
   now += 15 * 60_000;
   await run(["run", "--refill"]);
   expect(requests).toBe(2);
-  const fresh = batch(ACCOUNT.id, { observedAt: new Date(now).toISOString() });
+  const fresh = batch(ACCOUNT.id, {
+    observedAt: new Date(now).toISOString(),
+    products: ["123", "456", "789"].map(id => product(id, { salePrice: 16_000, observedAt: new Date(now).toISOString() })),
+  });
   await saveDealBatch(dataDir, fresh);
   now += 30 * 60_000;
   expect(await run(["run", "--refill"])).toEqual({ status: "no_action", reason: "deal_batch_available" });
@@ -89,7 +92,7 @@ test("evening collection refills empty supply without bypassing source spacing a
   const cheapBatch = batch(ACCOUNT.id, {
     observedAt: new Date(now).toISOString(), status: "consumed", draftId: cheapId,
     products: [
-      product("123", { observedAt: new Date(now).toISOString() }),
+      product("123", { salePrice: 16_000, observedAt: new Date(now).toISOString() }),
       product("456", { salePrice: 4750, observedAt: new Date(now).toISOString() }),
     ],
   });
@@ -164,7 +167,7 @@ test("collector maps one local batch to API deeplinks without a sub ID and enfor
   expect(fake.searches).toEqual(["상품 123", "상품 456", "상품 789"]);
   expect((await readDealBatch(root, ACCOUNT.id))?.products.every(product =>
     product.coupangBadge === undefined && product.aggregatorLabel === "역대가" && !Object.hasOwn(product, "channelId") &&
-    product.salePrice === 10000 && product.searchQuery === `상품 ${product.productId}` && product.category === "쿠팡 특가" &&
+    product.salePrice === 15600 && product.searchQuery === `상품 ${product.productId}` && product.category === "쿠팡 특가" &&
     ["originalPrice", "discountRate", "priceHistory", "optionName"].every(field => !Object.hasOwn(product, field)))).toBe(true);
   expect(await runDealCollect(["run"], ports)).toMatchObject({ status: "no_action", reason: "collection_hourly_limit" });
   expect(JSON.parse(await readFile(join(root, `deal-collection-${ACCOUNT.id}.json`), "utf8"))).toMatchObject({
@@ -256,7 +259,7 @@ test("owner links are loaded only from the shared data root and linked through t
   // An owner link names no price or title: its own Coupang row (searched by product id) states both, with no history read.
   expect((await readDealBatch(root, ACCOUNT.id))?.products.map(product => [product.source, product.name, product.salePrice,
     product.searchQuery, product.originalPrice, product.priceHistory])).toEqual(["123", "456", "789"].map(id =>
-    ["owner", `상품 ${id}`, 10000, id, undefined, undefined]));
+    ["owner", `상품 ${id}`, 15600, id, undefined, undefined]));
 });
 test("owner runs keep the Algumon clock and unique local batch numbers", async () => {
   const root = await temporary(), fake = fakePartners(), path = join(root, `deal-collection-${ACCOUNT.id}.json`);
@@ -393,8 +396,8 @@ function hotDeals(prices: readonly (number | null)[]) {
 // 2026-11-25 live: every run re-searched the same failing hot posts from cache and stopped after ten, so newer posts were
 // never checked. Only the API's sent-search budget refuses a search, one candidate at a time.
 test("hot deals without a price or above the cap spend no search, cached answers are free, only the sent budget refuses searches, and retired clocks are dropped", async () => {
-  // Coupang answers 12,000원 for every posted 10,000원, so each answered hot deal drops before a deeplink.
-  const dataDir = await temporary(), fake = fakePartners({ budget: 10, cached: new Set(["핫딜 502", "핫딜 503"]), price: 12_000 }),
+  // Coupang answers 18,000원 for every posted 16,000원, so each answered hot deal drops before a deeplink.
+  const dataDir = await temporary(), fake = fakePartners({ budget: 10, cached: new Set(["핫딜 502", "핫딜 503"]), price: 18_000 }),
     path = join(dataDir, `deal-collection-${ACCOUNT.id}.json`);
   await writeFile(path, JSON.stringify({ accountId: ACCOUNT.id, day: "2026-11-14", number: 3, attemptedAt: NOW - 7_200_000,
     lowchartAttemptedAt: NOW - 60_000, fallcentAttemptedAt: NOW - 60_000 }));
@@ -403,7 +406,7 @@ test("hot deals without a price or above the cap spend no search, cached answers
     now: () => NOW, partners: fake.partners, fetch: async request => {
       const url = new URL(request.url);
       requests.push(url.hostname);
-      if (url.hostname === "www.algumon.com") return new Response(hotDeals([null, 60_000, ...Array(14).fill(10_000)]));
+      if (url.hostname === "www.algumon.com") return new Response(hotDeals([null, 110_000, ...Array(14).fill(16_000)]));
       throw new Error("unexpected HTTP");
     } });
   expect(result).toMatchObject({ status: "no_action", reason: "not_enough_historical_low", sourceCounts: { algumon: counts(16, 0, 0, 16) },
@@ -419,32 +422,32 @@ test("hot deals without a price or above the cap spend no search, cached answers
 });
 test("a hot deal Coupang no longer sells at the posted price drops; one within the tolerance is kept", async () => {
   const run = async (posted: number) => {
-    const dataDir = await temporary(), fake = fakePartners({ price: 10_000 });
+    const dataDir = await temporary(), fake = fakePartners({ price: 20_000 });
     return runDealCollect(["run"], { dataDir, environment: async () => env, now: () => NOW, partners: fake.partners,
       fetch: async request => new URL(request.url).hostname === "www.algumon.com"
         ? new Response(hotDeals([posted])) : shortLinkTo(id => id)(request) });
   };
-  expect(await run(4_900)).toMatchObject({ status: "no_action", reason: "not_enough_historical_low",
+  expect(await run(14_900)).toMatchObject({ status: "no_action", reason: "not_enough_historical_low",
     dropReasons: { "algumon/selection/price_below_floor": 1 } });
-  expect(await run(7_000)).toMatchObject({ status: "no_action", reason: "not_enough_historical_low",
+  expect(await run(17_000)).toMatchObject({ status: "no_action", reason: "not_enough_historical_low",
     dropReasons: { "algumon/partners_match/deal_price_gone": 1 } });
-  expect(await run(9_800)).toMatchObject({ status: "no_action", reason: "not_enough_historical_low",
+  expect(await run(19_700)).toMatchObject({ status: "no_action", reason: "not_enough_historical_low",
     dropReasons: { "algumon/partners_match/deal_price_gone": 1 } });
-  expect(await run(9_900)).toMatchObject({ status: "collected", products: 1, sourceCounts: { algumon: counts(1, 1, 1, 0) } });
+  expect(await run(19_850)).toMatchObject({ status: "collected", products: 1, sourceCounts: { algumon: counts(1, 1, 1, 0) } });
 });
 test("a community title with an added size matches a shorter Coupang name only at the same price", async () => {
   const title = "크라운제과 참쌀 선과, 253g, 2개";
   const match = async (price: number) => {
     const query = partnersSearchKeyword(title);
-    const fake = fakePartners({ idsByTitle: new Map([[query, "555"]]), names: new Map([[query, "크라운제과 참쌀 선과"]]) });
+    const fake = fakePartners({ idsByTitle: new Map([[query, "555"]]), names: new Map([[query, "크라운제과 참쌀 선과"]]), price: 16_000 });
     const drops: string[] = [];
     const product = await partnersDealProduct({ title, price, shop: "쿠팡", targetUrl: "https://www.algumon.com/n/d/1?v=a",
       postedAt: null, tags: [], community: "아카라이브", source: "algumon" },
     { api: fake.partners(), fetch: shortLinkTo(id => id), now: () => NOW, drop: (_source, _stage, reason) => drops.push(reason) });
     return { product: product?.productId, drops };
   };
-  expect(await match(10_000)).toEqual({ product: "555", drops: [] });
-  expect(await match(12_000)).toEqual({ product: undefined, drops: ["no_search_match"] });
+  expect(await match(16_000)).toEqual({ product: "555", drops: [] });
+  expect(await match(18_000)).toEqual({ product: undefined, drops: ["no_search_match"] });
 });
 test("retired discovery sources are not configurable", async () => {
   for (const source of ["lowchart", "fallcent", "algumon,lowchart"]) {
@@ -464,7 +467,7 @@ test("three qualifying products all posted this week do not end the run; it keep
   } finally { await store.unlock(); }
   const result = await runDealCollect(["run"], { dataDir, environment: async () => env, now: () => NOW, partners: fake.partners,
     fetch: async request => new URL(request.url).hostname === "www.algumon.com"
-      ? new Response(syntheticListing() + hotDeals([10_000])) : shortLinkTo(id => id)(request) });
+      ? new Response(syntheticListing() + hotDeals([15_600])) : shortLinkTo(id => id)(request) });
   expect(result).toMatchObject({ status: "collected", products: 1, sourceCounts: { algumon: counts(4, 1, 1, 3) },
     dropReasons: { "algumon/selection/recently_used": 3 } });
   expect((await readDealBatch(dataDir, ACCOUNT.id))?.products.map(product => product.productId)).toEqual(["500"]);
@@ -478,7 +481,7 @@ test("saved batch observedAt never lags behind products discovered while the clo
       fetch: async request => {
         if (new URL(request.url).hostname === "www.algumon.com") {
           clock += advanceMs;
-          return new Response(hotDeals([10_000]));
+          return new Response(hotDeals([15_600]));
         }
         clock += 500;
         return shortLinkTo(id => id)(request);
@@ -511,7 +514,7 @@ test("saved batch observedAt never lags behind products discovered while the clo
     const first = await runDealCollect(["run"], {
       dataDir: crashDir, environment: async () => env, now: () => clock, partners: crashFake.partners,
       fetch: async request => {
-        if (new URL(request.url).hostname === "www.algumon.com") { clock += 4_000; return new Response(hotDeals([10_000])); }
+        if (new URL(request.url).hostname === "www.algumon.com") { clock += 4_000; return new Response(hotDeals([15_600])); }
         clock += 500;
         return shortLinkTo(id => id)(request);
       },
@@ -523,7 +526,7 @@ test("saved batch observedAt never lags behind products discovered while the clo
   const next = await runDealCollect(["run"], {
     dataDir: crashDir, environment: async () => env, now: () => clock, partners: fakePartners().partners,
     fetch: async request => new URL(request.url).hostname === "www.algumon.com"
-      ? new Response(hotDeals([10_000])) : shortLinkTo(id => id)(request),
+      ? new Response(hotDeals([15_600])) : shortLinkTo(id => id)(request),
   });
   expect(next).toMatchObject({ status: "collected", batchId: "deal-2026-12-07-2" });
 });
@@ -543,7 +546,7 @@ test("algumon fetches high-price deals non-fatally, checks preferred electronics
   const card = (title: string, price: number, href: string) =>
     `<div class="deal-feed-card"><h3 class="deal-card-title"><a href="${href}"><span class="deal-title-text">${title}</span></a></h3><span class="deal-price-amount">${price.toLocaleString("en-US")}원</span></div>`;
   const result = await runDealCollect(["run"], {
-    dataDir: root, environment: async () => env, now: () => Date.parse("2026-11-15T11:37:00+09:00"),
+    dataDir: root, environment: async () => ({ ...env, SNS_DEAL_MIN_PRICE: "5000" }), now: () => Date.parse("2026-11-15T11:37:00+09:00"),
     partners: () => api,
     fetch: async request => {
       const url = new URL(request.url);
@@ -586,10 +589,10 @@ test("HTTP 403 puts a source into 6-hour backoff without stopping other sources,
   await writeFile(statePath, JSON.stringify({ accountId: ACCOUNT.id, day: "2026-11-15", number: 1, attemptedAt: NOW - 30 * 60_000 }));
   let now = NOW, algumonCalls = 0, algumonStatus = 403;
   const fake = fakePartners();
-  const ruliwebHtml = `<tr class="table_body"><td class="id">601</td><td class="subject"><a class="subject_link" href="/market/board/1020/read/601">[쿠팡] 상품 601 (10,000원/무료)</a></td><td class="recomd">3</td></tr>`;
-  const ruliwebPostHtml = `<meta property="og:title" content="[쿠팡] 상품 601 (10,000원/무료)"/><div class="source_url"><a href="https://www.coupang.com/vp/products/601?itemId=100">https://www.coupang.com/vp/products/601?itemId=100</a></div>`;
+  const ruliwebHtml = `<tr class="table_body"><td class="id">601</td><td class="subject"><a class="subject_link" href="/market/board/1020/read/601">[쿠팡] 상품 601 (15,600원/무료)</a></td><td class="recomd">3</td></tr>`;
+  const ruliwebPostHtml = `<meta property="og:title" content="[쿠팡] 상품 601 (15,600원/무료)"/><div class="source_url"><a href="https://www.coupang.com/vp/products/601?itemId=100">https://www.coupang.com/vp/products/601?itemId=100</a></div>`;
   const jirumHtml = `<script>window.__RQ__.push(${JSON.stringify({ mutations: [], queries: [{ state: { data: { pages: [{ products: [
-    { id: "1", title: "상품 601 10,000원", mallName: "쿠팡", isEnd: false, isHot: false, price: "10,000원", url: "https://arca.live/b/hotdeal/1" },
+    { id: "1", title: "상품 601 15,600원", mallName: "쿠팡", isEnd: false, isHot: false, price: "15,600원", url: "https://arca.live/b/hotdeal/1" },
   ] }] } } }] })});</script>`;
   const run = (args: readonly string[] = ["run"]) => runDealCollect(args, {
     dataDir, environment: async () => multiEnv, now: () => now, partners: fake.partners,

@@ -3,8 +3,8 @@ import { writeFileAtomic } from "../config/atomic-file";
 import { dirname, join } from "node:path";
 import { isRecord as object } from "../config/record";
 import { kstDay as cardPublicationDay } from "../config/kst";
-import { dealPriorityArm, type DealPriorityArm } from "./deal-priority";
-import { dealFormatArm, type DealFormatArm } from "./deal-format-trial";
+import { historicalDealPriorityArm, type DealPriorityArm } from "./deal-priority";
+import { historicalDealFormatArm, type DealFormatArm } from "./deal-format-trial";
 import { hasQuantityPackToken } from "./deal-title-options";
 
 export const DEAL_THEME = "coupang-deal";
@@ -31,8 +31,8 @@ export class DealError extends Error {
 export const DIRECT_DEAL_BOARDS = ["arca", "quasarzone"] as const;
 export type DirectDealBoard = (typeof DIRECT_DEAL_BOARDS)[number];
 export const isDirectDealBoard = (source: unknown): source is DirectDealBoard => DIRECT_DEAL_BOARDS.some(board => board === source);
-export const DEFAULT_DEAL_BOARDS = ["ruliweb", "jirum", ...DIRECT_DEAL_BOARDS] as const;
-export const COMMUNITY_DEAL_SOURCES = ["algumon", ...DEFAULT_DEAL_BOARDS] as const;
+export const DEFAULT_DEAL_BOARDS = ["ruliweb", ...DIRECT_DEAL_BOARDS] as const;
+export const COMMUNITY_DEAL_SOURCES = ["algumon", "jirum", ...DEFAULT_DEAL_BOARDS] as const;
 export type CommunityDealSource = (typeof COMMUNITY_DEAL_SOURCES)[number];
 const PRODUCT_SOURCES = [...COMMUNITY_DEAL_SOURCES, "lowchart", "fallcent", "goldbox", "owner"] as const;
 /** Community deals older than 6 h trail fresh deals. Those older than 12 h never reach Partners. */
@@ -264,21 +264,21 @@ export function dealCandidateValid(value: unknown): value is DealCandidate {
       (DEAL_AUTO_ID.test(value.requestId) || /^deal-(?:\d+|owner-\d{4}-\d{2}-\d{2}-[1-5])$/u.test(value.requestId))) &&
     (value.priorityArm === undefined || value.pinnedReply !== undefined && typeof value.requestId === "string" &&
       dealAutomaticRequest(value.requestId, cardPublicationDay(Date.parse(value.observedAt))) &&
-      value.priorityArm === dealPriorityArm(Date.parse(value.observedAt), dealAutomaticSlot(value.requestId) ?? undefined)) &&
+      value.priorityArm === historicalDealPriorityArm(Date.parse(value.observedAt), dealAutomaticSlot(value.requestId) ?? undefined)) &&
     (value.formatArm === undefined || value.pinnedReply !== undefined && typeof value.requestId === "string" &&
       dealAutomaticRequest(value.requestId, cardPublicationDay(Date.parse(value.observedAt))) &&
-      value.formatArm === dealFormatArm(Date.parse(value.observedAt), dealAutomaticSlot(value.requestId) ?? undefined)) &&
+      value.formatArm === historicalDealFormatArm(Date.parse(value.observedAt), dealAutomaticSlot(value.requestId) ?? undefined)) &&
     Array.isArray(value.products) && value.products.length >= 1 && value.products.length <= DEAL_MAX_PRODUCTS &&
     value.products.every(dealProductValid) && new Set(value.products.map(product => product.productId)).size === value.products.length &&
     (value.pinnedReply === undefined || value.products.length === 1 && value.headlineVariant === undefined &&
       pinnedDealReplyValid(value.pinnedReply, value.products[0]!));
 }
-/** Owner 2026-11-18 "보낸거 너무 비싼대": bulk and premium non-electronics options above this sale price are excluded. */
-export const DEFAULT_DEAL_MAX_PRICE = 50_000;
+/** Non-electronics cap: raised to 100,000 won so higher-commission living/kitchen/interior Goldbox and community deals qualify. */
+export const DEFAULT_DEAL_MAX_PRICE = 100_000;
 /** Owner 2026-12-08: electronics (`가전디지털`) carry a separate higher cap up to 2,000,000 won. */
 export const DEFAULT_ELECTRONICS_MAX_PRICE = 2_000_000;
-/** Owner 2026-12-08: community bulk steals down to 5,000 won qualify when deeply discounted (>= 20% off). */
-export const DEFAULT_DEAL_MIN_PRICE = 5_000;
+/** Default minimum sale price for community/Goldbox deals (`SNS_DEAL_MIN_PRICE` overrides; `owner` links stay exempt). */
+export const DEFAULT_DEAL_MIN_PRICE = 15_000;
 /** `SNS_DEAL_MAX_PRICE` may set another positive whole-won cap for non-electronics; anything else keeps the default. */
 export function dealMaxPrice(value: string | undefined): number {
   const parsed = Number(value);
@@ -416,7 +416,16 @@ export const dealElectronicsBrand = (product: Pick<DealProduct, "name" | "catego
 const HOUSEHOLD_BRAND = /^(?:크리넥스|깨끗한나라|모나리자|코멧|탐사|유한킴벌리|유한락스|다우니|피죤|퍼실|리큐|테크|페브리즈|온더바디|려|미쟝센|엘라스틴|도브|오랄비|페리오|애경|크린랩|듀라셀|에너자이저|농심|오뚜기|삼양|팔도|동원|제주삼다수|삼다수|아이시스|코카콜라|코카-콜라|펩시|칠성사이다|서울우유|매일유업|롯데웰푸드|풀무원|하림|테팔|락앤락|브리타|동서|맥심|카누|조지아|파워에이드|포카리스웨트|광동|빙그레|비비고|햇반|씨제이|CJ|오리온|해태제과|해태|크라운|청우|청우식품|사조|청정원|샘표|대상|세타필|해피바스|일리|네스카페|네스프레소|코렐|글라스락|휘슬러|스탠리|써모스|벡셀|테라브레스|리스테린|센소다인|피지오겔|아비노|뉴트로지나)(?=$|[\s,(-])/iu;
 const REPLENISHABLE = new Set(["tissue", "detergent", "kitchen_supply", "battery", "oral_care", "body_hair",
   "water", "beverage", "ramen_noodle", "pantry_meal"]);
+const PRACTICAL_ESSENTIAL_FAMILIES = new Set([
+  "tissue", "detergent", "water", "beverage", "body_hair", "oral_care",
+  "kitchen_supply", "ramen_noodle", "pantry_meal", "bedding", "storage_box",
+  "cookware", "battery",
+]);
 type DealInterest = Pick<DealProduct, "name" | "categoryName" | "priceHistory" | "optionName">;
+export const isSnackDealProduct = (product: Pick<DealProduct, "name" | "optionName">): boolean =>
+  dealProductFamily(product) === "snack";
+export const isPracticalEssentialDeal = (product: DealInterest): boolean =>
+  !isElectronicsDealProduct(product) && PRACTICAL_ESSENTIAL_FAMILIES.has(dealProductFamily(product) ?? "");
 export function dealBuyerPriority(product: DealInterest): number {
   const name = product.name.normalize("NFKC").replace(/^(?:\[[^\]]{1,22}\]\s*)+/u, "").trim();
   const electronic = isElectronicsDealProduct(product);
@@ -429,7 +438,8 @@ export const isConsumableDeal = (product: DealInterest): boolean =>
   !isElectronicsDealProduct(product) && (
     isFoodDealProduct(product) ||
     product.categoryName === "생활용품" ||
-    REPLENISHABLE.has(dealProductFamily(product) ?? "")
+    REPLENISHABLE.has(dealProductFamily(product) ?? "") ||
+    isSnackDealProduct(product)
   );
 export const isPackAmbiguousConsumable = (
   product: DealInterest & { readonly searchQuery?: string },
@@ -537,19 +547,22 @@ export function selectDealProducts(products: readonly DealProduct[],
   );
   const priceTier = (product: DealProduct): 0 | 1 | 2 | 3 => {
     const electronics = isElectronicsDealProduct(product);
-    if (!electronics && (preferredPrice(product) || isBulkDealProduct(product))) return 0;
+    if (!electronics && !isSnackDealProduct(product) && (preferredPrice(product) || isBulkDealProduct(product))) return 0;
     if (electronics && isPreferredElectronicsPrice(product.salePrice)) return 1;
     if (isSlowConversionDeal(product)) return 3;
     return 2;
   };
   const packAmbiguous = new Map([...unique.values()].map(p => [p.productId, isPackAmbiguousConsumable(p)]));
+  const snack = new Map([...unique.values()].map(p => [p.productId, isSnackDealProduct(p)]));
+  const practical = new Map([...unique.values()].map(p => [p.productId, isPracticalEssentialDeal(p)]));
   const priority = new Map([...unique.values()].map(p => {
     const raw = p.source === "owner" ? 0 : dealBuyerPriority(p);
     return [p.productId, packAmbiguous.get(p.productId) ? Math.max(0, raw - 1) : raw];
   }));
-  // Community-verified deals lead over catalog Goldbox rows (viral hot deals first within community); among each,
-  // 15k-50k essentials & bulk rank first, then 15k-150k impulse electronics (unless today already has electronics),
-  // then ordinary/mid-tier items, while slow-conversion >500k/large appliances and recent family/brand repeats trail.
+  // Pack-clear practical essentials and unsaturated 15k-150k electronics lead ahead of snacks and pack-ambiguous
+  // consumables (including Goldbox quality items ahead of snacks/ambiguous rows); within non-snack clear deals,
+  // community-verified offers lead over Goldbox catalog rows, while slow-conversion >500k/large appliances and
+  // 3-day family/brand repeats trail.
   const ranked = [...unique.values()].toSorted((a, b) => {
     const aRepeat = (conflictKeys.get(a.productId) ?? []).some(key => recentConflictKeys.has(key)) ? 1 : 0;
     const bRepeat = (conflictKeys.get(b.productId) ?? []).some(key => recentConflictKeys.has(key)) ? 1 : 0;
@@ -557,16 +570,19 @@ export function selectDealProducts(products: readonly DealProduct[],
     const bOverflow = todayHasElectronics && isElectronicsDealProduct(b) ? 1 : 0;
     const aSlow = isSlowConversionDeal(a) ? 1 : 0;
     const bSlow = isSlowConversionDeal(b) ? 1 : 0;
+    const aAmbiguous = Number(packAmbiguous.get(a.productId)!), bAmbiguous = Number(packAmbiguous.get(b.productId)!);
+    const aSnack = Number(snack.get(a.productId)!), bSnack = Number(snack.get(b.productId)!);
     const aGoldbox = a.source === "goldbox" ? 1 : 0;
     const bGoldbox = b.source === "goldbox" ? 1 : 0;
     const aHot = a.communityHot ? 0 : 1;
     const bHot = b.communityHot ? 0 : 1;
     const aFit = priority.get(a.productId)!, bFit = priority.get(b.productId)!;
-    const aAmbiguous = Number(packAmbiguous.get(a.productId)!), bAmbiguous = Number(packAmbiguous.get(b.productId)!);
+    const aPractical = Number(practical.get(a.productId)!), bPractical = Number(practical.get(b.productId)!);
     // 16:00 focus arm moves familiar, everyday offers ahead of heat only in the preferred price/bulk tiers.
     const focus = priorityArm === "focus" ? (priceTier(b) < 2 ? bFit : 0) - (priceTier(a) < 2 ? aFit : 0) : 0;
-    return aRepeat - bRepeat || aOverflow - bOverflow || aSlow - bSlow || aGoldbox - bGoldbox ||
-      focus || aHot - bHot || priceTier(a) - priceTier(b) || bFit - aFit || aAmbiguous - bAmbiguous;
+    return aRepeat - bRepeat || aOverflow - bOverflow || aSlow - bSlow || aAmbiguous - bAmbiguous ||
+      aSnack - bSnack || aGoldbox - bGoldbox || focus || aHot - bHot ||
+      priceTier(a) - priceTier(b) || bPractical - aPractical || bFit - aFit;
   });
   const chosen: DealProduct[] = [], chosenIds = new Set<string>(), batchKeys = new Set<string>();
   for (const product of ranked) {
@@ -601,7 +617,7 @@ export async function readDealBatch(dataDir: string, accountId: string): Promise
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw new DealError("invalid_deal_batch"); }
   if (!object(value) || value.version !== 1 || value.accountId !== accountId || !instant(value.observedAt) ||
-    value.priorityArm !== undefined && value.priorityArm !== dealPriorityArm(Date.parse(value.observedAt), 2) ||
+    value.priorityArm !== undefined && value.priorityArm !== historicalDealPriorityArm(Date.parse(value.observedAt), 2) ||
     typeof value.batchId !== "string" || !new RegExp(`^deal-${cardPublicationDay(Date.parse(value.observedAt))}-[1-9]\\d*$`).test(value.batchId) ||
     !(value.status === "available" && value.draftId === undefined || value.status === "consumed" &&
       typeof value.draftId === "string" && /^review-eunji-\d{4}-\d{2}-\d{2}-[a-f0-9]{12}$/u.test(value.draftId)) ||

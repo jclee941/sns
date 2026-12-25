@@ -38,14 +38,18 @@ async function generationWorld() {
       ({ bytes: syntheticBackground(index), backgroundSha256: String(index).repeat(64) })) }) };
   return { root, store, ctx, request, sent };
 }
+const qualifiedBatch = (extra: Parameters<typeof batch>[1] = {}) => {
+  const base = batch(ACCOUNT.id, extra);
+  return { ...base, products: base.products.map(item => item.salePrice >= 15000 ? item : { ...item, salePrice: 20000 }) };
+};
 test("generation consumes exactly one batch before draft save and offers approval buttons with the real affiliate links", async () => {
   const world = await generationWorld();
-  const data = batch();
+  const data = qualifiedBatch();
   await saveDealBatch(world.root, data);
   expect((await generateCandidate(world.ctx, world.request)).status).toBe("offered");
   const draft = (await world.store.read()).drafts[0]!;
   const copy = dealCopy(data.products.slice(0, 1), data.batchId);
-  expect(draft.main.split("\n").find(line => line.trim() !== "")).toBe("광고 · 상품 123 10000원 (로켓배송 · 무료배송) 떴어.");
+  expect(draft.main.split("\n").find(line => line.trim() !== "")).toBe("광고 · 상품 123 20000원 (로켓배송 · 무료배송) 떴어.");
   expect(draft.main).not.toContain(DEAL_DISCLOSURE);
   expect(draft.main.length).toBeLessThanOrEqual(500);
   expect(copy.slides.at(-1)!.body).toBe(DEAL_DISCLOSURE);
@@ -54,7 +58,7 @@ test("generation consumes exactly one batch before draft save and offers approva
   expect("autoPublish" in draft).toBe(false);
   expect(draft.dealCandidate?.requestId).toBe("deal-123");
   const pinned = draft.dealCandidate!.pinnedReply!;
-  expect(pinned.split("\n")).toEqual([DEAL_DISCLOSURE, data.products[0]!.affiliateUrl, "상품 123 · 총 10000원 (로켓배송 · 무료배송)"]);
+  expect(pinned.split("\n")).toEqual([DEAL_DISCLOSURE, data.products[0]!.affiliateUrl, "상품 123 · 총 20000원 (로켓배송 · 무료배송)"]);
   expect(JSON.parse(world.sent[0]!).text).toContain(pinned);
   expect(draft.main).not.toContain("https://");
   expect(ownerReviewValid(draft)).toBe(true);
@@ -68,7 +72,7 @@ test("generation consumes exactly one batch before draft save and offers approva
 test("any qualifying batch size becomes a bounded one-product reviewable candidate", async () => {
   for (const count of [1, 2, 3]) {
     const world = await generationWorld();
-    await saveDealBatch(world.root, batch(ACCOUNT.id, { products: ["123", "456", "789"].slice(0, count).map(id => product(id)) }));
+    await saveDealBatch(world.root, qualifiedBatch({ products: ["123", "456", "789"].slice(0, count).map(id => product(id, { salePrice: 20000 })) }));
     expect((await generateCandidate(world.ctx, world.request)).status).toBe("offered");
     const draft = (await world.store.read()).drafts[0]!;
     const expected = Math.min(count, 1);
@@ -79,7 +83,7 @@ test("any qualifying batch size becomes a bounded one-product reviewable candida
 test("a rejected deal can be replaced the same day, up to nine drafts (3 slots x 3)", async () => {
   const world = await generationWorld();
   // Recently used products are excluded, so each replacement batch carries new product IDs.
-  const fresh = (round: number) => batch(ACCOUNT.id, { products: [1, 2, 3].map(slot => product(String(round * 10 + slot))) });
+  const fresh = (round: number) => qualifiedBatch({ products: [1, 2, 3].map(slot => product(String(round * 10 + slot), { salePrice: 20000 })) });
   for (let round = 1; round <= 9; round++) {
     await saveDealBatch(world.root, fresh(round));
     expect((await generateCandidate(world.ctx, world.request)).status).toBe("offered");
@@ -97,7 +101,7 @@ test("a rejected deal can be replaced the same day, up to nine drafts (3 slots x
 
 test("finished deal generation waits up to one minute to save instead of discarding the render", async () => {
   const world = await generationWorld();
-  await saveDealBatch(world.root, batch());
+  await saveDealBatch(world.root, qualifiedBatch());
   let waiting = false, elapsed = 0, renders = 0;
   const store = { ...world.store, lock: async () => !waiting || elapsed >= 1500 ? world.store.lock() : false };
   const result = await generateCandidate({ ...world.ctx, store, sleep: async ms => { elapsed += ms; } },
@@ -131,7 +135,7 @@ test.each([
 ] as const)("unexpected deal failure survives request settlement with safe diagnostic %#", async (error, diagnostic) => {
   const { ctx, root, store, request, sent } = await generationWorld();
   const now = Date.parse("2026-11-15T19:12:00+09:00"), at = new Date(now).toISOString();
-  await saveDealBatch(root, batch(ACCOUNT.id, { observedAt: at }));
+  await saveDealBatch(root, qualifiedBatch({ observedAt: at }));
   const runtime = { account: ACCOUNT, chatId: "-123", cardThreadId: 42, ownerUserIds: ["555"] };
   const stderr = spyOn(console, "error").mockImplementation(() => {});
   try {
@@ -159,7 +163,7 @@ test("missing, consumed and stale batches never render or publish", async () => 
 });
 test("a batch consumed before a failed draft save remains consumed and cannot replay", async () => {
   const world = await generationWorld();
-  await saveDealBatch(world.root, batch());
+  await saveDealBatch(world.root, qualifiedBatch());
   const request = { ...world.request, generate: async (...args: Parameters<typeof world.request.generate>) => {
     const rendered = await world.request.generate(...args);
     await writeFile(join(world.root, "review-assets"), "A real file blocks the required asset directory.");
@@ -172,7 +176,7 @@ test("a batch consumed before a failed draft save remains consumed and cannot re
 });
 test.each([false, true])("manual deals retain approval and planned deals offer rejection only: %s", async automaticDeals => {
   const world = await generationWorld();
-  await saveDealBatch(world.root, batch());
+  await saveDealBatch(world.root, qualifiedBatch());
   expect((await generateCandidate({ ...world.ctx, previewPlan: async () => ({ deal: automaticDeals }) },
     { ...world.request, requestId: automaticDeals ? "deal-auto-2026-11-15" : "deal-123" })).status).toBe("offered");
   const anchor = JSON.parse(world.sent[0]!);
@@ -191,7 +195,7 @@ test.each([false, true])("manual deals retain approval and planned deals offer r
 
 test("slot-1 automatic deal preview shows 12:00 KST and 하루 최대 3건", async () => {
   const world = await generationWorld();
-  await saveDealBatch(world.root, batch());
+  await saveDealBatch(world.root, qualifiedBatch());
   expect((await generateCandidate({ ...world.ctx, previewPlan: async () => ({ deal: true }) },
     { ...world.request, requestId: "deal-auto-2026-11-15-s1" })).status).toBe("offered");
   const anchor = JSON.parse(world.sent[0]!);
@@ -200,14 +204,14 @@ test("slot-1 automatic deal preview shows 12:00 KST and 하루 최대 3건", asy
 });
 test("owner deal previews say immediate publication and retain rejection and the Partners disclosure", async () => {
   const world = await generationWorld();
-  await saveDealBatch(world.root, batch());
+  await saveDealBatch(world.root, qualifiedBatch());
   expect((await generateCandidate({ ...world.ctx, previewPlan: async () => ({ deal: true }) },
     { ...world.request, requestId: "deal-owner-2026-11-15-1" })).status).toBe("offered");
   const anchor = JSON.parse(world.sent[0]!);
   expect(anchor.reply_markup.inline_keyboard[0].map((button: { text: string }) => button.text)).toEqual(["거절"]);
   expect(anchor.text).toContain("바로 자동 게시");
   expect(anchor.text).not.toContain("17:00-01:00");
-  expect(anchor.text).toContain("광고 · 상품 123 10000원 (로켓배송 · 무료배송) 떴어.");
+  expect(anchor.text).toContain("광고 · 상품 123 20000원 (로켓배송 · 무료배송) 떴어.");
   const draft = (await world.store.read()).drafts[0]!;
   expect(draft.ownerReview!.approval).toBeUndefined();
   expect("autoPublish" in draft).toBe(false);
@@ -215,7 +219,7 @@ test("owner deal previews say immediate publication and retain rejection and the
 
 test("slot-2 automatic deal preview shows 16:00 KST and 하루 최대 3건", async () => {
   const world = await generationWorld();
-  await saveDealBatch(world.root, batch());
+  await saveDealBatch(world.root, qualifiedBatch());
   expect((await generateCandidate({ ...world.ctx, previewPlan: async () => ({ deal: true }) },
     { ...world.request, requestId: "deal-auto-2026-11-15-s2" })).status).toBe("offered");
   const anchor = JSON.parse(world.sent[0]!);
@@ -283,9 +287,9 @@ test("the KST candidate day binds its headline, first product slide and first af
   const at = new Date("2026-12-01T15:01:00Z");
   const observedAt = new Date(at.getTime() - 120_000).toISOString();
   // Coupang's row names the option; the bulk 12-piece pack ranks first.
-  const hero = product("123", { observedAt, name: "피스타치오 모찌 파이 12p, 264g, 1개", salePrice: 12000,
+  const hero = product("123", { observedAt, name: "크리넥스 키친타월 12p, 264g, 1개", salePrice: 24000,
     productUrl: "https://www.coupang.com/vp/products/123?itemId=100" });
-  const regular = product("456", { observedAt });
+  const regular = product("456", { observedAt, salePrice: 20000 });
   // An owner request can use a recent batch collected before KST midnight.
   await saveDealBatch(world.root, batch(ACCOUNT.id, { batchId: "deal-2026-12-01-1", products: [regular, hero],
     observedAt }));
@@ -298,11 +302,11 @@ test("the KST candidate day binds its headline, first product slide and first af
           return copy.slides.map((_, i) => syntheticBackground(i));
         } }) });
   expect(result.status).toBe("offered");
-  expect(firstProductSlide).toBe("피스타치오 모찌 파이 12개");
+  expect(firstProductSlide).toBe("크리넥스 키친타월 12개");
   const saved = (await world.store.read()).drafts[0]!;
   expect(saved.dealCandidate?.headlineVariant).toBe("B");
   const first = saved.main.split("\n")[0]!;
-  expect(first).toBe("광고 · 피스타치오 모찌 파이 12개 12000원. 개당 1000원.");
+  expect(first).toBe("광고 · 크리넥스 키친타월 12개 24000원. 개당 2000원.");
   expect(saved.dealCandidate?.products.map(p => p.affiliateUrl)).toEqual([hero.affiliateUrl]);
   expect(JSON.parse(world.sent[0]!).text).toContain(first);
 });

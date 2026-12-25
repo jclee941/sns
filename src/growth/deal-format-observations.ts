@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { writeFileAtomic } from "../config/atomic-file";
 import { KST_OFFSET_MS, kstDay } from "../config/kst";
-import { dealFormatArm, type DealFormatArm } from "../content/deal-format-trial";
+import { historicalDealFormatArm, type DealFormatArm } from "../content/deal-format-trial";
 import { readStoredDrafts, type StoredDraft } from "../content/draft-storage";
 import { isRecord as object, threadsId } from "../config/record";
 import { publishedDealLinks } from "./deal-link-evidence";
@@ -18,7 +18,7 @@ const publishedSlot = (at: number): 1 | 3 | undefined => {
 };
 const publishedArm = (at: number): DealFormatArm | undefined => {
   const slot = publishedSlot(at);
-  return slot === undefined ? undefined : dealFormatArm(at, slot);
+  return slot === undefined ? undefined : historicalDealFormatArm(at, slot);
 };
 
 export interface DealFormatObservation {
@@ -36,7 +36,7 @@ function valid(value: unknown): value is DealFormatObservation {
   return object(value) && threadsId(value.postId) && count(value.publishedAt) && count(value.capturedAt) &&
     measuredAge(value.capturedAt, value.publishedAt) &&
     (value.slot === 1 || value.slot === 3) && value.slot === publishedSlot(value.publishedAt) &&
-    (value.arm === "card" || value.arm === "text") && value.arm === dealFormatArm(value.publishedAt, value.slot) &&
+    (value.arm === "card" || value.arm === "text") && value.arm === historicalDealFormatArm(value.publishedAt, value.slot) &&
     typeof value.pinProof === "string" && /^[a-f0-9]{64}$/u.test(value.pinProof) &&
     count(value.views) && value.views > 0 && count(value.clicks) &&
     (value.audienceReplies === undefined || count(value.audienceReplies));

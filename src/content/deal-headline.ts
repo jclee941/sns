@@ -115,6 +115,203 @@ function parseStructuredOffer(structured: string, salePrice: number, food: boole
 
 const COMMUNITY_SOURCES: ReadonlySet<DealProduct["source"]> = new Set(COMMUNITY_DEAL_SOURCES);
 
+const DISPLAY_INNER_COUNT = /^(?!(?:480|720|1080|1440|2160)p$)([1-9]\d{0,5})(p|개입|매입|입|구)$/iu;
+const DISPLAY_PRIMARY_COUNT = /^([1-9]\d{0,5})(개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백)$/u;
+const DISPLAY_CONTAINER_COUNT = /^([1-9]\d{0,5})(박스|상자|묶음|판)$/u;
+const DISPLAY_SIZE = /^(\d+(?:\.\d+)?)(kg|g|ml|l)$/iu;
+const DISPLAY_LENGTH = /^([1-9]\d{0,4}(?:\.\d+)?)m$/iu;
+const DISPLAY_ZERO_TOKEN = /^0(?:\.0+)?(?:kg|g|ml|l|개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|박스|상자|묶음|판|입|개입|매입|구|p)$/iu;
+const DISPLAY_AMBIGUOUS = /최저가|(?:^|[\s,(])(?:총(?:량|중량|용량)?|합계|약|택\s*\d|택일|또는|랜덤|증정|사은품)(?:$|[\s,)])|세트|혼합|모음|\d+\s*종/u;
+const DISPLAY_SPLIT_NUMBER = /(?:^|[\s,(])\d+\s+\d+(?:개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|박스|상자|묶음|판|입|개입|매입|구|p(?![a-z\d])|kg(?![a-z\d])|g(?![a-z\d])|ml(?![a-z\d])|l(?![a-z\d]))/iu;
+const DISPLAY_BENIGN_PAREN = /\s*\((?:냉동|냉장|상온|리필|본품|무라벨|캡형|리필형|업소용|캔|뚱캔|슬림캔|페트|PET|대용량|무향|신형|박스포장|정품|무료배송|무배|공식|국내정발|당일발송|실내건조|일반|드럼)\)/giu;
+const DISPLAY_NAME_ALLOWED = /^[\p{L}\p{N} &.'·%/_()-]+$/u;
+const DISPLAY_NAME_FORBIDDEN = /(?:^|\s)[x×*](?:$|\s)|\d\s*[x×*](?:$|\s)|\d\s*(?:개|입|팩|매|캔|병|봉|롤|포|통|장|정|캡슐|스틱|티백|세트|박스|상자|묶음|p\b|kg\b|g\b|ml\b|l\b)/iu;
+const DISPLAY_UNIT_SPACE = /(?<![\d.])(\d+(?:\.\d+)?)\s+(개입|매입|입|구|개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|박스|상자|묶음|판|p|kg|g|ml|l|m)(?![a-z가-힣\d])/giu;
+const DISPLAY_MULTIPLY_EXPLICIT = /((?:\d+(?:\.\d+)?)(?:kg|g|ml|l|m|개입|매입|입|구|개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|p))\s*[x×*]\s*([1-9]\d{0,5}(?:\.\d+)?(?:개입|매입|입|구|개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|박스|상자|묶음|판|p|kg|g|ml|l))(?![a-z가-힣\d])/giu;
+const DISPLAY_MULTIPLY_BARE_SIZE = /((?:\d+(?:\.\d+)?)(?:kg|g|ml|l))\s*[x×*]\s*([1-9]\d{0,4})(?![a-z가-힣\d.])/giu;
+const DISPLAY_MULTIPLY_BARE_COUNT = /([1-9]\d{0,5}(?:개입|매입|입|구|개|캔|병|봉|팩|매|롤|포|통|장|정|캡슐|스틱|티백|p))\s*[x×*]\s*([1-9]\d{0,2})(?![a-z가-힣\d.])/giu;
+
+type DisplayToken =
+  | { readonly kind: "size"; readonly raw: string; readonly value: number; readonly unit: string; readonly fromOption: boolean; readonly wordIndex?: number }
+  | { readonly kind: "length"; readonly raw: string; readonly fromOption: boolean; readonly wordIndex?: number }
+  | { readonly kind: "inner" | "primary" | "container"; readonly raw: string; readonly count: number; readonly unit: string; readonly fromOption: boolean; readonly wordIndex?: number };
+
+function normalizeDisplayChunk(chunk: string): string {
+  let text = chunk
+    .replace(/(\d+(?:\.\d+)?)\s*밀리리터(?![a-z가-힣\d])/gu, "$1ml")
+    .replace(/(\d+(?:\.\d+)?)\s*리터(?![a-z가-힣\d])/gu, "$1L")
+    .replace(/(\d+(?:\.\d+)?)\s*킬로그램(?![a-z가-힣\d])/gu, "$1kg")
+    .replace(/(\d+(?:\.\d+)?)\s*그램(?![a-z가-힣\d])/gu, "$1g")
+    .replace(DISPLAY_UNIT_SPACE, "$1$2");
+  for (let pass = 0; pass < 2; pass++) {
+    text = text
+      .replace(DISPLAY_MULTIPLY_EXPLICIT, "$1 $2")
+      .replace(DISPLAY_MULTIPLY_BARE_SIZE, "$1 $2개")
+      .replace(DISPLAY_MULTIPLY_BARE_COUNT, "$1 $2팩");
+  }
+  return text.replace(/\s+/gu, " ").trim();
+}
+
+function classifyDisplayWord(word: string, fromOption: boolean, wordIndex?: number): DisplayToken | "zero" | null {
+  if (DISPLAY_ZERO_TOKEN.test(word)) return "zero";
+  const indexProp = wordIndex === undefined ? {} : { wordIndex };
+  const inner = DISPLAY_INNER_COUNT.exec(word);
+  if (inner) return { kind: "inner", raw: word, count: Number(inner[1]), unit: inner[2]!.toLowerCase(), fromOption, ...indexProp };
+  const primary = DISPLAY_PRIMARY_COUNT.exec(word);
+  if (primary) return { kind: "primary", raw: word, count: Number(primary[1]), unit: primary[2]!, fromOption, ...indexProp };
+  const container = DISPLAY_CONTAINER_COUNT.exec(word);
+  if (container) return { kind: "container", raw: word, count: Number(container[1]), unit: container[2]!, fromOption, ...indexProp };
+  const size = DISPLAY_SIZE.exec(word);
+  if (size && Number(size[1]) > 0) return { kind: "size", raw: word, value: Number(size[1]), unit: size[2]!.toLowerCase(), fromOption, ...indexProp };
+  if (DISPLAY_LENGTH.test(word)) return { kind: "length", raw: word, fromOption, ...indexProp };
+  return null;
+}
+
+function validDisplayOfferName(name: string): boolean {
+  const withoutBeefGrade = name.replace(/(?:^|\s)1\+\+(?=\s|$)/gu, " ").trim();
+  return Boolean(name) && [...name].length <= 160 && !/\([^)]*\d[^)]*\)/u.test(name) &&
+    DISPLAY_NAME_ALLOWED.test(withoutBeefGrade) && !DISPLAY_NAME_FORBIDDEN.test(name);
+}
+
+function cleanDisplayBaseName(rawTitle: string): { readonly name: string; readonly tokens: DisplayToken[]; readonly invalid: boolean } {
+  const stripped = rawTitle
+    .normalize("NFKC")
+    .replace(/^(?:\[[^\]]{1,32}\]\s*)+/gu, "")
+    .replace(DISPLAY_BENIGN_PAREN, "")
+    .trim();
+  const normalized = normalizeDisplayChunk(stripped);
+  const nameWords: string[] = [];
+  const tokens: DisplayToken[] = [];
+  const words = normalized.split(/\s+/u).filter(Boolean);
+  for (let wordIndex = 0; wordIndex < words.length; wordIndex++) {
+    const word = words[wordIndex]!;
+    const classified = classifyDisplayWord(word, false, wordIndex);
+    if (classified === "zero") return { name: "", tokens: [], invalid: true };
+    if (classified === null || classified.kind === "length") nameWords.push(word);
+    else tokens.push(classified);
+  }
+  return { name: nameWords.join(" ").trim(), tokens, invalid: false };
+}
+
+function parseDisplayOffer(structured: string, salePrice: number, food: boolean): ParsedOffer | undefined {
+  const normalized = structured.normalize("NFKC").trim();
+  if (!normalized || DISPLAY_AMBIGUOUS.test(normalized) || DISPLAY_SPLIT_NUMBER.test(normalized) ||
+    (/본품/u.test(normalized) && /리필/u.test(normalized)) ||
+    normalized.replace(/(?:^|\s)1\+\+(?=\s|$)/gu, " ").includes("+")) return undefined;
+  const [rawTitle = "", ...rawOptions] = normalized.split(",").map(part => part.trim());
+  const { name, tokens: titleTokens, invalid } = cleanDisplayBaseName(rawTitle);
+  if (invalid || !validDisplayOfferName(name)) return undefined;
+
+  const optionTokens: DisplayToken[] = [];
+  for (const rawOption of rawOptions) {
+    if (!rawOption) continue;
+    const chunk = normalizeDisplayChunk(rawOption);
+    // Pure non-digit option attributes (scent, flavor, color, packaging type) do not conflict with verified quantities.
+    if (!/\d/u.test(chunk)) continue;
+    for (const word of chunk.split(/\s+/u).filter(Boolean)) {
+      const classified = classifyDisplayWord(word, true);
+      if (classified === null || classified === "zero") return undefined;
+      optionTokens.push(classified);
+    }
+  }
+
+  // Coupang rows often repeat the title's single size as the first option. Deduplicate that exact repeat once.
+  const combined = [...titleTokens, ...optionTokens];
+  if (titleTokens.length === 1 && titleTokens[0]!.kind === "size" && optionTokens[0]?.kind === "size" &&
+    titleTokens[0]!.raw.toLowerCase() === optionTokens[0]!.raw.toLowerCase()) {
+    combined.splice(1, 1);
+  }
+
+  let size: Extract<DisplayToken, { kind: "size" }> | undefined;
+  let sawLength = false;
+  const counts: Extract<DisplayToken, { kind: "inner" | "primary" | "container" }>[] = [];
+  for (const token of combined) {
+    if (token.kind === "length") {
+      if (sawLength) return undefined;
+      sawLength = true;
+    } else if (token.kind === "size") {
+      if (size || counts.some(count => count.kind !== "inner")) return undefined;
+      size = token;
+    } else {
+      counts.push(token);
+      if (counts.length > 2) return undefined;
+    }
+  }
+  if (sawLength && counts.length === 0) return undefined;
+
+  let packLabel: string, unit: string, amount: number, isPieces = false;
+  if (counts.length === 0) {
+    if (!size || !food) return undefined;
+    packLabel = size.raw;
+    unit = ["kg", "g"].includes(size.unit) ? "100g" : "100ml";
+    amount = size.value * (["kg", "l"].includes(size.unit) ? 10 : 0.01);
+  } else if (counts.length === 1) {
+    const c = counts[0]!;
+    if (c.kind === "container") return undefined;
+    if (c.kind === "inner") {
+      if (c.count < 2) return undefined;
+      unit = c.unit === "매입" ? "매" : c.unit === "구" ? "구" : "개";
+      packLabel = `${c.count}${unit}`;
+      amount = c.count;
+      isPieces = true;
+    } else if (c.count > 1) {
+      packLabel = `${size ? `${size.raw} × ` : ""}${c.raw}`;
+      unit = c.unit;
+      amount = c.count;
+      isPieces = true;
+    } else if (size && food) {
+      packLabel = size.raw;
+      unit = ["kg", "g"].includes(size.unit) ? "100g" : "100ml";
+      amount = size.value * (["kg", "l"].includes(size.unit) ? 10 : 0.01);
+    } else return undefined;
+  } else {
+    const [c1, c2] = [counts[0]!, counts[1]!];
+    // Two counts inside the same title segment must be adjacent (e.g. "100매 10팩", "12개 x 2박스"); non-adjacent
+    // counts like "샴푸 2통 린스 2개" or "만두 2봉 김치만두 3팩" describe distinct items, never a nested multipack.
+    if (!c1.fromOption && !c2.fromOption &&
+      (c1.wordIndex === undefined || c2.wordIndex === undefined || c2.wordIndex !== c1.wordIndex + 1)) {
+      return undefined;
+    }
+    if (c1.kind === "container" || c1.count < 2 || c2.kind === "inner") return undefined;
+    if (c1.kind === "inner") {
+      const allowedOuter = c1.unit === "구"
+        ? new Set(["개", "팩", "박스", "상자", "묶음", "판"])
+        : new Set(["개", "팩", "박스", "상자", "묶음", "통", "봉", "병"]);
+      if (!allowedOuter.has(c2.unit)) return undefined;
+      unit = c1.unit === "매입" ? "매" : c1.unit === "구" ? "구" : "개";
+      amount = c1.count * c2.count;
+      const outerUnit = c2.unit === "개" ? "팩" : c2.unit;
+      packLabel = c2.count === 1 ? `${c1.count}${unit}`
+        : `${c1.count}${unit === "구" ? "구" : `${unit}입`} × ${c2.count}${outerUnit}`;
+      isPieces = true;
+    } else {
+      const validContainer =
+        c2.kind === "container" && c2.unit !== "판" ||
+        c2.unit === "팩" && c1.unit !== "팩" ||
+        (c2.unit === "통" || c2.unit === "병") && ["정", "캡슐", "포", "스틱", "티백", "매"].includes(c1.unit) ||
+        c2.unit === "개" && c1.unit !== "개" ||
+        c2.unit === "개" && c1.unit === "개" && c2.count === 1 && c2.fromOption && !c1.fromOption;
+      if (!validContainer) return undefined;
+      unit = c1.unit;
+      amount = c1.count * c2.count;
+      if (c2.count === 1) {
+        packLabel = `${size ? `${size.raw} × ` : ""}${c1.count}${c1.unit}`;
+      } else if (c1.unit === "매" && c2.unit === "팩") {
+        packLabel = `${c1.count}매입 × ${c2.count}팩`;
+      } else {
+        const outerUnit = c2.unit === "개" ? "팩" : c2.unit;
+        packLabel = `${size ? `${size.raw} × ` : ""}${c1.count}${c1.unit} × ${c2.count}${outerUnit}`;
+      }
+      isPieces = true;
+    }
+  }
+
+  const per = amountPer(salePrice, amount);
+  if (!per) return undefined;
+  return { name, packLabel, unitPrice: `${unit}당 ${per}`, eachPrice: `${unit}당 ${per}`,
+    ...(isPieces ? { pieces: { count: amount, unit } } : {}) };
+}
+
 /** Only the structured name of the final exact SKU supplies quantities: Lowchart's option name on a product collected before
  *  2026-12-10, or Coupang's own row name ("립톤 홍차, 2g, 100개입, 8개") on a newer one, which alone stores no Lowchart
  *  average (`originalPrice`); an older product without an option name keeps none. When a community-discovered Partners SKU
@@ -122,17 +319,25 @@ const COMMUNITY_SOURCES: ReadonlySet<DealProduct["source"]> = new Set(COMMUNITY_
 function resolvedOffer(product: DealProduct, preferCount: boolean): ParsedOffer | undefined {
   if (!product.itemId) return undefined;
   const food = isFoodDealProduct(product);
+  const parse = preferCount ? parseDisplayOffer : (text: string, price: number, isFood: boolean) =>
+    parseStructuredOffer(text, price, isFood, false);
   const structured = product.optionName ?? (product.originalPrice === undefined ? product.name : undefined);
-  const direct = structured === undefined ? undefined : parseStructuredOffer(structured, product.salePrice, food, preferCount);
+  const direct = structured === undefined ? undefined : parse(structured, product.salePrice, food);
   if (direct && (!preferCount || direct.pieces)) return direct;
   if (product.originalPrice !== undefined || product.optionName !== undefined ||
     !COMMUNITY_SOURCES.has(product.source) || typeof product.searchQuery !== "string" || product.searchQuery.length === 0) {
     return direct;
   }
   if (hasCountPackToken(product.name) || !dealOptionMatch(product.searchQuery, product.name).compatible) return direct;
-  const fromQuery = parseStructuredOffer(product.searchQuery, product.salePrice, food, preferCount);
+  const fromQuery = parse(product.searchQuery, product.salePrice, food);
   if (!fromQuery || direct && !fromQuery.pieces) return direct;
-  const { name: cleanName } = stripTrailingOfferTokens(product.name.split(",")[0] ?? "");
+  const baseTitle = product.name.split(",")[0] ?? "";
+  if (preferCount) {
+    const { name: cleanName, invalid } = cleanDisplayBaseName(baseTitle);
+    if (invalid || !validDisplayOfferName(cleanName)) return direct;
+    return { ...fromQuery, name: cleanName };
+  }
+  const { name: cleanName } = stripTrailingOfferTokens(baseTitle);
   if (!validOfferName(cleanName)) return direct;
   return { ...fromQuery, name: cleanName };
 }

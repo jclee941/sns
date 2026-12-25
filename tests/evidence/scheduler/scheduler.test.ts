@@ -68,10 +68,25 @@ test("backoff resumes from persisted state and different reasons start a fresh s
   await scheduler.stop();
 });
 
+const dealPublishHours = new Set<number>(DEAL_AUTO_SLOTS.map(slot => slot.publishHour));
+const compactHours = (hours: readonly number[]) => {
+  const ranges: string[] = [];
+  for (let i = 0; i < hours.length; ) {
+    const start = hours[i]!;
+    let end = start;
+    while (i + 1 < hours.length && hours[i + 1] === end + 1) end = hours[++i]!;
+    ranges.push(start === end ? String(start) : `${start}-${end}`);
+    i++;
+  }
+  return ranges.join(",");
+};
+const ordinaryEngagementHours = compactHours(Array.from({ length: 24 }, (_, hour) => hour).filter(hour => !dealPublishHours.has(hour)));
+const dealEngagementHours = compactHours([...dealPublishHours].sort((a, b) => a - b));
+
 const expected = {
-  exchange: ["1,21,41 0-11,13-15,17-19,21-23 * * *", 1200, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "exchange", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--all-interactions", "--limit", "20"]],
-  invitations: ["*/15 0-11,13-15,17-19,21-23 * * *", 900, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "invitations", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--invitation-first", "--discovery-only", "--limit", "20"]],
-  followers: ["*/15 0-11,13-15,17-19,21-23 * * *", 600, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "followers", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--followers-only", "--limit", "10"]],
+  exchange: [`1,31 ${ordinaryEngagementHours} * * *`, 1200, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "exchange", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--all-interactions", "--limit", "20"]],
+  invitations: [`0,30 ${ordinaryEngagementHours} * * *`, 900, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "invitations", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--invitation-first", "--discovery-only", "--limit", "10"]],
+  followers: [`*/15 ${ordinaryEngagementHours} * * *`, 600, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "followers", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--followers-only", "--limit", "10"]],
   comments: ["* * * * *", 600, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "comments", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--incoming-comments-only", "--limit", "5"]],
   "auto-post": ["*/10 0,17-23 * * *", 1500, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "auto-post", "/usr/local/bin/bun", "src/content/autonomous-photo-cli.ts", "run", "--execute"]],
   "review-generate": ["*/30 0,17-23 * * *", 1500, ["/usr/bin/flock", "-n", "-E", "75", "/state/review-generation.lock", "/usr/local/bin/bun", "src/content/invitation-photo-cli.ts", "run", "--execute"]],
@@ -94,9 +109,9 @@ const expected = {
 } as const;
 
 const extras: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
-  invitations: { dealHourSchedule: "3,15,30,45 12,16,20 * * *", idleStretch: { runs: 3, minutes: 20 } },
-  followers: { dealHourSchedule: "4,15,30,45 12,16,20 * * *" },
-  exchange: { dealHourSchedule: "5,21,41 12,16,20 * * *" },
+  invitations: { dealHourSchedule: `3,30 ${dealEngagementHours} * * *`, idleStretch: { runs: 3, minutes: 45 } },
+  followers: { dealHourSchedule: `4,15,30,45 ${dealEngagementHours} * * *` },
+  exchange: { dealHourSchedule: `5,31 ${dealEngagementHours} * * *` },
   "card-news": { quotaCadence: true },
   "deal-generate": { quotaCadence: true },
   webtoon: { quotaCadence: true },
@@ -128,8 +143,8 @@ test("schedule gaps wrap midnight and the failure backoff is twice the interval 
   expect(scheduleGaps("*/10 0,17-23 * * *")).toEqual({ shortest: 600_000, longest: (17 * 60 - 50) * 60_000 });
   expect(scheduleGaps("17 0 * * *")).toEqual({ shortest: 86_400_000, longest: 86_400_000 });
   expect(scheduleGaps(JOBS.webtoon.schedule)).toEqual({ shortest: 30 * 60_000, longest: (3 * 1440 - 210) * 60_000 });
-  expect(failureBackoffMs(JOBS.exchange.schedule)).toBe(40 * 60_000);
-  expect(failureBackoffMs("1,31 * * * *")).toBe(60 * 60_000);
+  expect(failureBackoffMs(JOBS.exchange.schedule)).toBe(60 * 60_000);
+  expect(failureBackoffMs("1,21,41 * * * *")).toBe(40 * 60_000);
   expect(failureBackoffMs(JOBS.comments.schedule)).toBe(15 * 60_000);
   expect(failureBackoffMs(JOBS["deal-collect"].schedule)).toBe(2 * 3_600_000);
   for (const schedule of ["* * 1 * *", "61 * * * *", "5-3 * * * *", "x * * * *", "* *"]) expect(() => dailyFireMinutes(schedule)).toThrow();
@@ -175,9 +190,9 @@ function harness(name: string, results: { readonly code: number; readonly status
 }
 
 test.each([
-  ["invitations", [0, 15, 30, 45], 3],
+  ["invitations", [0, 30], 3],
   ["followers", [0, 15, 30, 45], 4],
-  ["exchange", [1, 21, 41], 5],
+  ["exchange", [1, 31], 5],
 ] as const)("%s leaves each deal opening clear and keeps every other tick in the KST day", async (name, minutes, first) => {
   const run = harness(name, [{ code: 0 }, { code: 0 }]), job = JOBS[name];
   const clocks = [...run.ticks.keys()];
@@ -245,18 +260,18 @@ test("deal evening checks run every 30 minutes through the cutoff under the same
   await run.scheduler.stop();
 });
 
-test("a 20-minute job backs off for 40 minutes after three identical failures and logs one repeated_failure event", async () => {
+test("a 30-minute job backs off for 60 minutes after three identical failures and logs one repeated_failure event", async () => {
   const run = harness("exchange", [{ code: 1, status: "blocked" }, { code: 1, status: "blocked" }, { code: 1, status: "blocked" }, { code: 0 }]);
-  for (let i = 0; i < 3; i++) { await run.fire(JOBS.exchange.schedule); run.at += 20 * 60_000; }
+  for (let i = 0; i < 3; i++) { await run.fire(JOBS.exchange.schedule); run.at += 30 * 60_000; }
   expect(run.launches).toBe(3);
   expect(run.events.filter(event => event["event"] === "repeated_failure")).toEqual([
-    expect.objectContaining({ reason: "exit_1", consecutiveFailures: 3, status: "blocked", retryAt: run.recorded[2]!.finishedAt + 40 * 60_000 }),
+    expect.objectContaining({ reason: "exit_1", consecutiveFailures: 3, status: "blocked", retryAt: run.recorded[2]!.finishedAt + 60 * 60_000 }),
   ]);
-  // Twice the interval: the next 20-minute slot is skipped.
+  // Twice the interval: the next 30-minute slot is skipped.
   await run.fire(JOBS.exchange.schedule);
   expect(run.launches).toBe(3);
-  expect(run.events.at(-1)).toMatchObject({ event: "backoff", retryAt: run.recorded[2]!.finishedAt + 40 * 60_000 });
-  run.at = run.recorded[2]!.finishedAt + 40 * 60_000;
+  expect(run.events.at(-1)).toMatchObject({ event: "backoff", retryAt: run.recorded[2]!.finishedAt + 60 * 60_000 });
+  run.at = run.recorded[2]!.finishedAt + 60 * 60_000;
   await run.fire(JOBS.exchange.schedule);
   expect(run.launches).toBe(4);
   expect(run.recorded.map(outcome => [outcome.startedAt, typeof outcome.waitMs])).toEqual(
@@ -282,18 +297,18 @@ test("a retry slot runs only after a failed or deferred run, never after a succe
   expect(run.ticks.size).toBe(2 + job.refill.length);
 });
 
-test("invitations stretch after three runs without effect and resume at twenty minutes", async () => {
+test("invitations stretch after three runs without effect and resume at forty-five minutes", async () => {
   const idle = Array.from({ length: 3 }, () => ({ code: 0, status: "deferred" }));
   const run = harness("invitations", [...idle.slice(0, 2), { code: 0, status: "recorded" }, ...idle, { code: 0, status: "recorded" }]);
-  for (let i = 0; i < 3; i++) { await run.fire(JOBS.invitations.schedule); run.at += 10 * 60_000; }
+  for (let i = 0; i < 3; i++) { await run.fire(JOBS.invitations.schedule); run.at += 30 * 60_000; }
   // The third run had an effect, so the stretch does not apply.
-  await run.fire(JOBS.invitations.schedule); run.at += 10 * 60_000;
+  await run.fire(JOBS.invitations.schedule); run.at += 30 * 60_000;
   expect(run.launches).toBe(4);
-  for (let i = 0; i < 2; i++) { await run.fire(JOBS.invitations.schedule); run.at += 10 * 60_000; }
+  for (let i = 0; i < 2; i++) { await run.fire(JOBS.invitations.schedule); run.at += 30 * 60_000; }
   expect(run.launches).toBe(6);
   await run.fire(JOBS.invitations.schedule);
   expect(run.launches).toBe(6);
-  const retryAt = run.recorded[5]!.finishedAt + 20 * 60_000;
+  const retryAt = run.recorded[5]!.finishedAt + 45 * 60_000;
   expect(run.events.at(-1)).toMatchObject({ event: "idle_stretch", idleRuns: 3, retryAt });
   run.at = retryAt - 1;
   await run.fire(JOBS.invitations.schedule);
@@ -304,7 +319,7 @@ test("invitations stretch after three runs without effect and resume at twenty m
   await run.scheduler.stop();
 });
 
-test("discovery gets four hourly opportunities and never overlaps an active run", async () => {
+test("discovery gets two hourly opportunities and never overlaps an active run", async () => {
   const first = Promise.withResolvers<number>(), second = Promise.withResolvers<number>();
   const finished = Promise.withResolvers<void>();
   let tick = () => {}, launches = 0;

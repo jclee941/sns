@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
-import { assessAccountQuality, createQualityCache, type AccountQualityEvidence } from "../../../src/engagement/account-quality";
+import { assessAccountQuality, createQualityCache, isLowQualityDiscoveryAccount, type AccountQualityEvidence } from "../../../src/engagement/account-quality";
 import type { BrowserCandidate, DiscoveryHint, ReactionCard, ThreadsBrowser } from "../../../src/engagement/browser";
 import { scopedReadFailure } from "../../../src/engagement/browser";
 import { runAllInteractions, runBrowserReciprocity, runInvitationFirst } from "../../../src/engagement/reciprocity-browser-run";
@@ -331,7 +331,115 @@ test("lazyDiscovery checks 자취·살림·쇼핑 invitations first inside the f
     buyerTopicText("데스크 셋업이랑 핫딜 모으는 중 스하리"),
     buyerTopicText("직장인 밀프렙 영양제 정리 수납 스하리"),
     buyerTopicText("올리브영 신혼집 추천템 같이 봐요 스하리"),
+    buyerTopicText("로봇청소기랑 오늘의집 침구 구매후기 남기는 집사예요 스하리"),
+    buyerTopicText("맥북이랑 멀티탭 데스크테리어 꾸미는 중 스하리"),
     buyerTopicText("오늘도 스하리 같이 해요"),
     buyerTopicText(undefined),
-  ]).toEqual([true, true, true, true, false, false]);
+  ]).toEqual([true, true, true, true, true, true, false, false]);
+});
+
+test("generic_bait and following_outlier reciprocity farms and spam handles/bios are skipped in discovery while inbound stays untouched", async () => {
+  for (const handle of ["daily_seuhari", "banhari_club", "matpal_zone", "smartstore_kr", "gonggu_home", "f4f.threads"]) {
+    expect(isCommercialDiscoveryHandle(handle)).toBe(true);
+  }
+  for (const text of [
+    "스하리 같이 해요 재택 부업 문의 DM 주세요",
+    "스하리 환영 체험단 모집 원고료 지급",
+    "스하리 해요 사주 상담 오픈 채팅 링크",
+  ]) {
+    expect(validateBrowserReciprocityTarget(post("alice", "8801", text), {
+      owner: OWNER, source: "discovery", now: NOW, unfilteredInvitation: true,
+    })).toEqual({ status: "skipped", reason: "content" });
+  }
+  for (const bio of ["재택 부업 문의 오픈채팅", "공동구매 문의 DM", "스마트스토어 운영 대표", "비즈니스 문의 이메일"]) {
+    expect(assessAccountQuality({ bio })).toMatchObject({ verdict: "unknown", reasons: ["commercial_promo"] });
+  }
+
+  const baitFarm: AccountQualityEvidence = {
+    posts: Array.from({ length: 6 }, (_, i) => ({
+      id: String(700 + i),
+      text: `스하리 같이 해요 맞팔 반하리 소통 환영 ${i}`,
+      original: true,
+    })),
+  };
+  const followFarm: AccountQualityEvidence = { following: 4000, followers: 20 };
+  const baitQuality = assessAccountQuality(baitFarm);
+  const followQuality = assessAccountQuality(followFarm);
+  expect(baitQuality).toMatchObject({ verdict: "unknown" });
+  expect(baitQuality.reasons).toContain("generic_bait");
+  expect(followQuality).toMatchObject({ verdict: "unknown", reasons: ["following_outlier"] });
+  expect(isLowQualityDiscoveryAccount(baitQuality)).toBe(true);
+  expect(isLowQualityDiscoveryAccount(followQuality)).toBe(true);
+
+  const store = createReciprocityStore(dir, ACCOUNT);
+  const evidenceByUser: Record<string, AccountQualityEvidence> = {
+    bait_farm: baitFarm,
+    follow_farm: followFarm,
+    plain_user: { bio: "그냥 소소하게 기록해요" },
+    buyer_user: { bio: "자취방 꾸미기 좋아하는 직장인" },
+  };
+  const browser = fakeBrowser({
+    discover: async () => ({
+      status: "ok",
+      value: [
+        post("bait_farm", "8811", "스하리 같이 해요", "9811"),
+        post("follow_farm", "8812", "스하리 같이 해요", "9812"),
+        post("plain_user", "8813", "오늘도 스하리 같이 해요", "9813"),
+        post("buyer_user", "8814", "오늘의집 자취방 정리템 구매후기 써요 스하리 해요", "9814"),
+      ],
+    }),
+    accountQualityEvidence: async target => ({ status: "ok", value: evidenceByUser[target.username] ?? {} }),
+  });
+
+  // Non-lazy discovery skips low-quality farms and ranks buyer_user ahead of plain_user within the same quality tier.
+  const discoveryRes = await runBrowserReciprocity(
+    { owner: OWNER, persona: "eunji", queries: ["스하리"], limit: 10, execute: false },
+    { browser, store, now: () => NOW },
+  );
+  expect(discoveryRes.value).toMatchObject({ status: "planned", candidate: { username: "buyer_user" } });
+
+  // Cached generic_bait and following_outlier stay excluded in subsequent discovery runs via qualityDiscoveryFilter.
+  await createQualityCache(join(dir, `reciprocity-${ACCOUNT}-account-quality.json`), ACCOUNT).save([
+    { authorId: "9811", assessedAt: NOW, verdict: "unknown", score: 50, reasons: ["generic_bait"] },
+    { authorId: "9812", assessedAt: NOW, verdict: "unknown", score: 50, reasons: ["following_outlier"] },
+  ]);
+  const lazyLog: string[] = [];
+  const makeHint = (username: string, id: string, webActorId: string, searchText: string): DiscoveryHint => ({
+    id, username, webActorId, searchText,
+    verify: async () => { lazyLog.push(username); return { status: "ok", value: post(username, id, searchText, webActorId) }; },
+  });
+  const lazyRes = await runInvitationFirst(
+    { owner: OWNER, persona: "eunji", queries: ["스하리"], limit: 5, execute: true, deadlineAt: NOW + 600_000 },
+    {
+      browser: fakeBrowser({
+        discoverHints: async (_query, _limit, include) => ({
+          status: "ok",
+          value: [
+            makeHint("bait_farm", "8821", "9811", "스하리 같이 해요"),
+            makeHint("follow_farm", "8822", "9812", "스하리 같이 해요"),
+            makeHint("buyer_user", "8823", "9814", "자취방 정리템 스하리 해요"),
+          ].filter(h => include(h)),
+        }),
+        accountQualityEvidence: async target => ({ status: "ok", value: evidenceByUser[target.username] ?? {} }),
+      }),
+      store, now: () => NOW, writeComment: async () => "자취방 정리템 얘기 반가워",
+    },
+    false,
+  );
+  expect(lazyLog).toEqual(["buyer_user"]);
+  expect(lazyRes.value).toMatchObject({ status: "recorded", entry: { targetUsername: "buyer_user", status: "succeeded" } });
+
+  // Inbound returns remain untouched for generic_bait / following_outlier actors.
+  const inboundRes = await runBrowserReciprocity(
+    { owner: OWNER, persona: "eunji", queries: [], limit: 5, execute: false },
+    {
+      browser: fakeBrowser({
+        inboundAuthors: async () => ({ status: "ok", value: ["bait_farm"] }),
+        latestPost: async () => ({ status: "ok", value: post("bait_farm", "8831", "오늘도 스하리 같이 해요", "9811") }),
+        accountQualityEvidence: async () => ({ status: "ok", value: baitFarm }),
+      }),
+      store, now: () => NOW,
+    },
+  );
+  expect(inboundRes.value).toMatchObject({ status: "planned", candidate: { username: "bait_farm" } });
 });

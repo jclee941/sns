@@ -1,12 +1,16 @@
 import { expect, test } from "bun:test";
 import { algumonDealSource, parseAlgumon, resolveDealUrl } from "../../../src/content/deal-algumon";
-import { coupangIdentity, historicalLowLabel, selectDealProducts, dealMaxPrice, dealMinPrice,
-  DEFAULT_DEAL_MAX_PRICE, DEFAULT_DEAL_MIN_PRICE, dealProductValid, readDealBatch, saveDealBatch, DealError,
-  dealCategoryAllowed, dealElectronicsBrand, dealProductConflictKeys, dealProductFamily, isElectronicsDealProduct,
-  isElectronicsDealTitle, isPreferredElectronicsPrice, nonEssentialDealProduct } from "../../../src/content/deal-source";
+import { COMMUNITY_DEAL_SOURCES, coupangIdentity, DEAL_PREFERRED_PRICE, DEFAULT_DEAL_BOARDS, historicalLowLabel,
+  selectDealProducts, dealMaxPrice, dealMinPrice, DEFAULT_DEAL_MAX_PRICE, DEFAULT_DEAL_MIN_PRICE, dealProductValid,
+  readDealBatch, saveDealBatch, DealError, dealCategoryAllowed, dealElectronicsBrand, dealProductConflictKeys,
+  dealProductFamily, isElectronicsDealProduct, isElectronicsDealTitle, isPreferredElectronicsPrice,
+  nonEssentialDealProduct } from "../../../src/content/deal-source";
 import { DEAL_CLOSING_QUESTIONS, DEAL_SINGLE_POINTERS, dealCopy, dealFacts } from "../../../src/content/deal-card";
 import { DEAL_DISCLOSURE } from "../../../src/content/deal-source";
 import { product, products, batch, legacyProduct, temporary, NOW, ACCOUNT } from "./fixture";
+
+const deal = (id = "123", extra: Parameters<typeof product>[1] = {}) => product(id, { salePrice: 16_000, ...extra });
+const deals = () => ["123", "456", "789"].map(id => deal(id));
 
 test("real sanitized Algumon HTML parses offline without treating the keyword filter as shop evidence", async () => {
   const html = await Bun.file(new URL("./fixtures/algumon-sanitized.html", import.meta.url)).text();
@@ -100,47 +104,56 @@ test("redirect loops have a hard request bound", async () => {
   expect(calls).toBe(4);
 });
 test("selection keeps discovery order within a source, puts the configured source first and drops duplicates", () => {
-  const a = product("1", { coupangBadge: undefined, aggregatorLabel: "역대가" });
-  const b = product("2"), c = product("3", { source: "owner", coupangBadge: undefined });
+  const a = deal("1", { coupangBadge: undefined, aggregatorLabel: "역대가" });
+  const b = deal("2"), c = deal("3", { source: "owner", coupangBadge: undefined });
   expect(selectDealProducts([c, a, b, b], [], NOW, undefined, { sourceOrder: ["algumon", "owner"] }).map(item => item.productId)).toEqual(["1", "2", "3"]);
 });
 test("equal ranks keep the hottest-first discovery order, and no reference history judges a product", () => {
   const drops: unknown[] = [];
-  const selected = selectDealProducts(["1", "2", "3", "4"].map(id => product(id)), [], NOW,
+  const selected = selectDealProducts(["1", "2", "3", "4"].map(id => deal(id)), [], NOW,
     (_source, stage, reason, identity) => drops.push([stage, reason, identity?.productId]));
   expect(selected.map(item => item.productId)).toEqual(["1", "2", "3"]);
   expect(drops).toEqual([["selection", "outside_top_three", "4"]]);
   // A stored product priced above its old Lowchart average, or under an inflated one, no longer drops for it.
-  const above = legacyProduct("5", { priceHistory: { ...legacyProduct().priceHistory!, lowest: 9000, average: 9000, highest: 9000 } });
-  const inflated = legacyProduct("6", { priceHistory: { ...legacyProduct().priceHistory!, average: 25000, highest: 30000 } });
+  const above = legacyProduct("5", { salePrice: 16_000, originalPrice: 20_000, discountRate: 20,
+    priceHistory: { ...legacyProduct().priceHistory!, lowest: 9000, average: 9000, highest: 9000 } });
+  const inflated = legacyProduct("6", { salePrice: 16_000, originalPrice: 20_000, discountRate: 20,
+    priceHistory: { ...legacyProduct().priceHistory!, average: 25000, highest: 30000 } });
   expect(selectDealProducts([above, inflated], [], NOW).map(item => item.productId)).toEqual(["5", "6"]);
 });
 test("sale prices inside the preferred band rank first, and the rest keep discovery order", () => {
   const priced = (id: string, salePrice: number) => product(id, { salePrice });
   const drops: unknown[] = [];
-  const selected = selectDealProducts([priced("1", 11000), priced("2", 12000), priced("3", 16000), priced("4", 40000)], [], NOW,
-    (_source, stage, reason, identity) => drops.push([stage, reason, identity?.productId]));
+  const selected = selectDealProducts([priced("1", 11000), priced("2", 12000), priced("3", 16000), priced("4", 80000)], [], NOW,
+    (_source, stage, reason, identity) => drops.push([stage, reason, identity?.productId]), { minPrice: 5_000 });
   expect(selected.map(item => item.productId)).toEqual(["3", "4", "1"]);
   expect(drops).toEqual([["selection", "outside_top_three", "2"]]);
-  // Both band edges are inside: 15,000원 and the 50,000원 cap rank ahead of 14,999원.
-  expect(selectDealProducts([priced("5", 14999), priced("6", 15000), priced("7", 50000)], [], NOW)
+  // Both band edges are inside: 15,000원 and the 100,000원 cap rank ahead of 14,999원.
+  expect(DEAL_PREFERRED_PRICE).toEqual({ min: 15_000, max: 100_000 });
+  expect(selectDealProducts([priced("5", 14999), priced("6", 15000), priced("7", 100000)], [], NOW, undefined, { minPrice: 5_000 })
     .map(item => item.productId)).toEqual(["6", "7", "5"]);
-  expect(selectDealProducts([priced("8", 12000), priced("9", 11000)], [], NOW).map(item => item.productId)).toEqual(["8", "9"]);
+  expect(selectDealProducts([priced("8", 12000), priced("9", 11000)], [], NOW, undefined, { minPrice: 5_000 })
+    .map(item => item.productId)).toEqual(["8", "9"]);
 });
 test("deals below the price floor drop for community sources while owner links remain exempt", () => {
   const drops: unknown[] = [];
-  const cheap = product("1", { salePrice: 4_999 });
+  const cheap = product("1", { salePrice: 14_999 });
   expect(() => selectDealProducts([cheap], [], NOW, (_s, stage, reason, id) => drops.push([stage, reason, id?.productId])))
     .toThrow(DealError);
   expect(drops).toEqual([["selection", "price_below_floor", "1"]]);
   const capDrops: unknown[] = [];
-  expect(() => selectDealProducts([cheap], [], NOW, (_s, stage, reason, id) => capDrops.push([stage, reason, id?.productId]), { maxPrice: 4_000 }))
+  expect(() => selectDealProducts([cheap], [], NOW, (_s, stage, reason, id) => capDrops.push([stage, reason, id?.productId]), { maxPrice: 14_000 }))
     .toThrow(DealError);
   expect(capDrops).toEqual([["selection", "price_above_cap", "1"]]);
   expect(selectDealProducts([{ ...cheap, source: "owner" }], [], NOW).map(item => item.productId)).toEqual(["1"]);
-  // Bulk-priced deals between 5,000 won and 9,999 won pass for community sources too.
-  expect(selectDealProducts([product("15", { salePrice: 8_000 })], [], NOW).map(item => item.productId)).toEqual(["15"]);
+  expect(selectDealProducts([product("15", { salePrice: 15_000 })], [], NOW).map(item => item.productId)).toEqual(["15"]);
+  expect(DEFAULT_DEAL_MIN_PRICE).toBe(15_000);
+  expect(DEFAULT_DEAL_MAX_PRICE).toBe(100_000);
+  expect(DEFAULT_DEAL_BOARDS).toEqual(["ruliweb", "arca", "quasarzone"]);
+  expect(COMMUNITY_DEAL_SOURCES).toContain("jirum");
+  expect(COMMUNITY_DEAL_SOURCES).toContain("algumon");
   expect(dealMinPrice(undefined)).toBe(DEFAULT_DEAL_MIN_PRICE);
+  expect(dealMinPrice("5000")).toBe(5_000);
   expect(dealMinPrice("0")).toBe(0);
   expect(dealMinPrice("-1")).toBe(DEFAULT_DEAL_MIN_PRICE);
   expect(dealMinPrice("abc")).toBe(DEFAULT_DEAL_MIN_PRICE);
@@ -186,20 +199,19 @@ test("the name decides electronics only without Coupang's own category, never ac
 test("selection judges eligibility again on Coupang's own row, its Goldbox category and its name, except for owner links", () => {
   const drops: string[] = [];
   const selected = selectDealProducts([
-    product("1", { name: "해피바스 바디워시 900g" }),
-    product("2", { name: "LG생활건강 수분크림 50ml" }),
-    product("3", { name: "제주 감귤 체험 입장권", source: "goldbox", community: undefined, categoryName: "국내투어" }),
-    product("4", { name: "딥티크 향수 50ml", source: "owner", community: undefined }),
+    deal("1", { name: "해피바스 바디워시 900g" }),
+    deal("2", { name: "LG생활건강 수분크림 50ml" }),
+    deal("3", { name: "제주 감귤 체험 입장권", source: "goldbox", community: undefined, categoryName: "국내투어" }),
+    deal("4", { name: "딥티크 향수 50ml", source: "owner", community: undefined }),
   ], [], NOW, (source, stage, reason) => drops.push(`${source}/${stage}/${reason}`));
   expect(selected.map(item => item.productId)).toEqual(["1", "4"]);
   expect(drops).toEqual(["algumon/selection/non_essential_title", "goldbox/selection/non_essential_category"]);
 });
 test("products above the sale-price cap are dropped before selection; the cap is configurable", () => {
   const drops: unknown[] = [];
-  const four = [product("1"), product("2"), product("3"), product("4")];
-  // The fixture sale price is 10,000원: a 9,999원 cap removes every product, the default cap keeps them.
+  const four = [deal("1", { salePrice: 20_000 }), deal("2", { salePrice: 20_000 }), deal("3", { salePrice: 20_000 }), deal("4", { salePrice: 20_000 })];
   expect(() => selectDealProducts(four, [], NOW, (_source, stage, reason, identity) => drops.push([stage, reason, identity?.productId]),
-    { maxPrice: 9_999 })).toThrow(DealError);
+    { maxPrice: 19_999 })).toThrow(DealError);
   expect(drops).toEqual(["1", "2", "3", "4"].map(id => ["selection", "price_above_cap", id]));
   expect(selectDealProducts(four, [], NOW)).toHaveLength(3);
   expect(dealMaxPrice(undefined)).toBe(DEFAULT_DEAL_MAX_PRICE);
@@ -208,14 +220,15 @@ test("products above the sale-price cap are dropped before selection; the cap is
   expect(dealMaxPrice("abc")).toBe(DEFAULT_DEAL_MAX_PRICE);
 });
 test("a product without a Lowchart reference qualifies, and no qualifying deal is an empty batch", () => {
-  expect(selectDealProducts([product("1"), product("2"), product("3")], [], NOW).map(item => item.productId)).toEqual(["1", "2", "3"]);
-  expect(() => selectDealProducts([product("3", { salePrice: 60_000 })], [], NOW)).toThrow("not_enough_historical_low");
+  expect(selectDealProducts([deal("1"), deal("2"), deal("3", { salePrice: 80_000, categoryName: "홈인테리어" })], [], NOW)
+    .map(item => item.productId)).toEqual(["1", "2", "3"]);
+  expect(() => selectDealProducts([deal("3", { salePrice: 100_001 })], [], NOW)).toThrow("not_enough_historical_low");
 });
 test("selection reports validation and selection drops individually", () => {
   const drops: unknown[] = [];
   expect(() => selectDealProducts([
-    product("1", { salePrice: 0 }), product("2", { discountRate: 99 }),
-    product("3", { observedAt: new Date(NOW + 1).toISOString() }),
+    deal("1", { salePrice: 0 }), deal("2", { discountRate: 99 }),
+    deal("3", { observedAt: new Date(NOW + 1).toISOString() }),
   ], [], NOW, (source, stage, reason) => drops.push({ source, stage, reason }))).toThrow("not_enough_historical_low");
   expect(drops).toEqual([
     { source: "algumon", stage: "invalid_product", reason: "invalid_product" },
@@ -224,14 +237,15 @@ test("selection reports validation and selection drops individually", () => {
   ]);
 });
 test("seven-day exclusion includes rejected/pending history and the boundary", () => {
-  const data = batch();
-  expect(() => selectDealProducts(products(), [{ createdAt: new Date(NOW - 7 * 86400000).toISOString(),
+  const data = batch(ACCOUNT.id, { products: deals() });
+  expect(() => selectDealProducts(deals(), [{ createdAt: new Date(NOW - 7 * 86400000).toISOString(),
     dealCandidate: { ...data, products: data.products } }], NOW)).toThrow("not_enough_historical_low");
-  expect(selectDealProducts(products(), [{ createdAt: new Date(NOW - 7 * 86400000 - 1).toISOString(),
+  expect(selectDealProducts(deals(), [{ createdAt: new Date(NOW - 7 * 86400000 - 1).toISOString(),
     dealCandidate: { ...data, products: data.products } }], NOW)).toHaveLength(3);
 });
 test("price math, CDN, timestamps and exact product identity fail closed", () => {
   expect(dealProductValid(product())).toBe(true);
+  expect(dealProductValid(product("123", { salePrice: 1 }))).toBe(true);
   expect(dealProductValid(legacyProduct())).toBe(true);
   for (const extra of [{ discountRate: 99 }, { originalPrice: 20000 }, { salePrice: 0 }, { imageUrl: "https://127.0.0.1/a.png" },
     { productUrl: "https://www.coupang.com/vp/products/999" }, { coupangBadge: "인기" }, { community: "뽐뿌<b>" }, { community: "" },
@@ -242,7 +256,7 @@ test("price math, CDN, timestamps and exact product identity fail closed", () =>
   // A stored Lowchart saving must still be internally consistent.
   expect(dealProductValid(legacyProduct("123", { discountRate: 99 }))).toBe(false);
   expect(dealProductValid(legacyProduct("123", { originalPrice: 9000 }))).toBe(false);
-  expect(() => selectDealProducts(products().map(item => ({ ...item, observedAt: new Date(NOW + 1).toISOString() })), [], NOW))
+  expect(() => selectDealProducts(deals().map(item => ({ ...item, observedAt: new Date(NOW + 1).toISOString() })), [], NOW))
     .toThrow("not_enough_historical_low");
 });
 test("batch persistence is real, account-bound and retains consumed evidence", async () => {
@@ -362,9 +376,9 @@ test("electronics cap, bulk detection, high-impact ranking, topic tag, and slot 
   expect(dealAutomaticRequest("deal-auto-2026-12-08-s2", "2026-12-08")).toBe(true);
 
   const laptop = product("901", { name: "애플 맥북 에어 M3", salePrice: 1_200_000 });
-  const expensiveFood = product("902", { salePrice: 80_000, categoryName: "식품" });
-  const bulk = product("903", { name: "일회용 칫솔 100개 대용량", salePrice: 10_000 });
-  const ordinary = product("904", { salePrice: 30_000 });
+  const expensiveFood = product("902", { salePrice: 110_000, categoryName: "식품" });
+  const bulk = product("903", { name: "일회용 칫솔 100개 대용량", salePrice: 16_000 });
+  const ordinary = product("904", { salePrice: 80_000 });
   const drops: unknown[] = [];
   const picked = selectDealProducts([ordinary, expensiveFood, bulk, laptop], [], NOW,
     (_source, stage, reason, identity) => drops.push([stage, reason, identity?.productId]));
@@ -423,7 +437,8 @@ test("product family, electronics brand, rejection immunity, and lead-based cove
   }];
   const mouse = product("991", { name: "로지텍 G304 무선 마우스", salePrice: 39000 });
   const plain = product("992", { name: "일반 단품", salePrice: 11000 });
-  expect(selectDealProducts([plain, mouse], rejectedHistory, NOW).map(p => p.productId)).toEqual(["991", "992"]);
+  expect(selectDealProducts([plain, mouse], rejectedHistory, NOW, undefined, { minPrice: 5_000 }).map(p => p.productId))
+    .toEqual(["991", "992"]);
 
   const nonLeadElectronics = dealCopy([product("993", { salePrice: 19900 }), mouse], batch().batchId);
   expect(nonLeadElectronics.slides[0]!.title).toBe("쿠팡 핫딜 2개\n같이 떴어");

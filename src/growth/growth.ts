@@ -171,6 +171,8 @@ async function draftMetadata(dataDir: string): Promise<ReadonlyMap<string, Draft
   return result;
 }
 
+export const MAX_THREADS_PAGES = 25;
+
 /** Read-only provider requests. No pagination URLs, tokens or raw API errors are retained. */
 export async function collectGrowth(options: GrowthOptions = {}): Promise<
   { readonly status: "collected"; readonly snapshot: GrowthSnapshot } | EngagementFailure
@@ -196,12 +198,13 @@ export async function collectGrowth(options: GrowthOptions = {}): Promise<
   const week = await api("GET", `${account.id}/threads_insights`, { metric: "views,likes,replies,reposts,quotes", ...window });
   if (week.status !== "ok") return week;
   const linkClicks = await graphLinkClicks(api, account.id, window);
-  // Follow the same endpoint's cursor until a page reaches the 7-day window edge or the page cap; the cap keeps hasMorePosts true.
-  const items: unknown[] = [], known = new Set<string>();
+  // Follow the same endpoint's cursor within the 7-day since bound until the window edge or the page cap; the cap keeps hasMorePosts true.
+  const items: unknown[] = [], known = new Set<string>(), seenCursors = new Set<string>();
   let hasMorePosts = false;
   for (let page = 1, after = ""; ; page++) {
     const listed = await api("GET", `${account.id}/threads`, {
-      fields: "id,text,timestamp,permalink,media_type,is_reply", limit: String(limit), ...(after ? { after } : {}),
+      fields: "id,text,timestamp,permalink,media_type,is_reply", limit: String(limit), since: window.since,
+      ...(after ? { after } : {}),
     });
     if (listed.status !== "ok") return listed;
     if (!object(listed.body) || !Array.isArray(listed.body["data"])) throw new GrowthDataError("invalid_response");
@@ -212,10 +215,11 @@ export async function collectGrowth(options: GrowthOptions = {}): Promise<
       if (!(object(row) && typeof row["id"] === "string" && earlier.has(row["id"]))) items.push(row);
     }
     const paging = listed.body["paging"], cursors = object(paging) ? paging["cursors"] : undefined;
-    if (!object(paging) || typeof paging["next"] !== "string") break;
+    if (rows.length === 0 || !object(paging) || typeof paging["next"] !== "string") break;
     const cursor = object(cursors) ? cursors["after"] : undefined;
     if (rows.some(row => object(row) && typeof row["timestamp"] === "string" && Date.parse(row["timestamp"]) < since)) break;
-    if (page >= 5 || typeof cursor !== "string" || !cursor) { hasMorePosts = true; break; }
+    if (page >= MAX_THREADS_PAGES || typeof cursor !== "string" || !cursor || seenCursors.has(cursor)) { hasMorePosts = true; break; }
+    seenCursors.add(cursor);
     after = cursor;
   }
   const metadata = await draftMetadata(options.dataDir ?? process.env.SNS_DATA_DIR ?? DEFAULT_DATA_DIR);

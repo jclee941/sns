@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { collectGrowth } from "../../../src/growth/growth";
+import { collectGrowth, MAX_THREADS_PAGES } from "../../../src/growth/growth";
 import type { GrowthSnapshot } from "../../../src/growth/growth";
 import { createGrowthStore } from "../../../src/growth/growth-state";
 import { createTempDir, removeTempDir } from "../shared/temp-dir";
@@ -60,9 +60,10 @@ test("state written before observations existed still parses and stays empty", a
   expect(next.observations).toEqual([{ capturedAt: START + 3_600_000, followers: 11, source: "graph" }]);
 });
 
-type Page = { ids: string[]; old?: string[]; next: string | null };
+type Page = { ids: string[]; replies?: string[]; old?: string[]; next: string | null };
 function graph(pages: Record<string, Page>, now: number, calls: string[] = [],
-  clickResponse = (_url: URL) => Response.json({ data: [] })) {
+  clickResponse = (_url: URL) => Response.json({ data: [] }),
+  seenThreadsUrls: URL[] = [], insightIds: string[] = []) {
   const series = (name: string, value: number) => ({ name, values: [{ value }], total_value: { value } });
   const fetch = async (request: Request): Promise<Response> => {
     const url = new URL(request.url), path = url.pathname.replace("/v1.0/", "");
@@ -74,16 +75,26 @@ function graph(pages: Record<string, Page>, now: number, calls: string[] = [],
       return json({ data: ["views", "likes", "replies", "reposts", "quotes"].map(n => series(n, 1)) });
     }
     if (path === `${ID}/threads`) {
+      seenThreadsUrls.push(url);
       const after = url.searchParams.get("after") ?? "";
       calls.push(after);
       const page = pages[after];
       if (!page) return new Response("{}", { status: 500 });
-      const row = (id: string, at: number) => ({ id, text: "t", timestamp: new Date(at).toISOString(),
-        permalink: `https://www.threads.com/@eunji/post/${id}`, media_type: "TEXT_POST", is_reply: false });
-      return json({ data: [...page.ids.map(id => row(id, now - 3_600_000)), ...(page.old ?? []).map(id => row(id, now - 20 * DAY))],
-        ...(page.next ? { paging: { next: "https://graph.threads.com/next", cursors: { after: page.next } } } : {}) });
+      const row = (id: string, at: number, isReply = false) => ({ id, text: "t", timestamp: new Date(at).toISOString(),
+        permalink: `https://www.threads.com/@eunji/post/${id}`, media_type: "TEXT_POST", is_reply: isReply });
+      return json({
+        data: [
+          ...page.ids.map(id => row(id, now - 3_600_000, false)),
+          ...(page.replies ?? []).map(id => row(id, now - 3_600_000, true)),
+          ...(page.old ?? []).map(id => row(id, now - 20 * DAY, false)),
+        ],
+        ...(page.next ? { paging: { next: "https://graph.threads.com/next", cursors: { after: page.next } } } : {}),
+      });
     }
-    if (path.endsWith("/insights")) return json({ data: ["views", "likes", "replies", "reposts", "quotes"].map(n => series(n, 1)) });
+    if (path.endsWith("/insights")) {
+      insightIds.push(path.slice(0, -"/insights".length));
+      return json({ data: ["views", "likes", "replies", "reposts", "quotes"].map(n => series(n, 1)) });
+    }
     return new Response("{}", { status: 404 });
   };
   return fetch;
@@ -146,13 +157,49 @@ test("Graph pages are followed, deduplicated and stop at the 7-day window", asyn
   expect(result.snapshot.hasMorePosts).toBe(false);
 });
 
-test("the five-page cap keeps hasMorePosts true", async () => {
-  const now = START + 20 * DAY, calls: string[] = [], pages: Record<string, Page> = {};
-  for (let i = 0; i < 8; i++) pages[i ? `c${i}` : ""] = { ids: [`200${i}`], next: `c${i + 1}` };
-  const result = await collect(graph(pages, now, calls), now);
+test("the 25-page cap keeps hasMorePosts true and passes since on every threads page", async () => {
+  const now = START + 20 * DAY, calls: string[] = [], pages: Record<string, Page> = {}, threadsUrls: URL[] = [];
+  for (let i = 0; i < MAX_THREADS_PAGES + 3; i++) pages[i ? `c${i}` : ""] = { ids: [String(2000 + i)], next: `c${i + 1}` };
+  const result = await collect(graph(pages, now, calls, undefined, threadsUrls), now);
   if (result.status !== "collected") throw new Error(result.status);
-  expect(calls).toHaveLength(5);
-  expect(result.snapshot.posts).toHaveLength(5);
+  expect(calls).toHaveLength(MAX_THREADS_PAGES);
+  expect(result.snapshot.posts).toHaveLength(MAX_THREADS_PAGES);
+  expect(result.snapshot.hasMorePosts).toBe(true);
+  const expectedSince = String(Math.floor((now - 7 * DAY) / 1000));
+  expect(threadsUrls.map(url => url.searchParams.get("since"))).toEqual(Array(MAX_THREADS_PAGES).fill(expectedSince));
+});
+
+test("own authored posts beyond page 5 within the 7-day window are collected even when early pages are full of replies", async () => {
+  const now = START + 20 * DAY, calls: string[] = [], threadsUrls: URL[] = [], insightIds: string[] = [];
+  const pages: Record<string, Page> = {
+    "": { ids: [], replies: ["9001", "9002"], next: "c1" },
+    c1: { ids: [], replies: ["9003", "9004"], next: "c2" },
+    c2: { ids: [], replies: ["9005", "9006"], next: "c3" },
+    c3: { ids: [], replies: ["9007", "9008"], next: "c4" },
+    c4: { ids: [], replies: ["9009", "9010"], next: "c5" },
+    c5: { ids: ["5001"], replies: ["9011"], next: "c6" },
+    c6: { ids: ["5002", "5003"], replies: ["9012"], next: "c7" },
+    c7: { ids: ["5004"], old: ["5005"], next: "c8" },
+  };
+  const result = await collect(graph(pages, now, calls, undefined, threadsUrls, insightIds), now);
+  if (result.status !== "collected") throw new Error(result.status);
+  expect(calls).toEqual(["", "c1", "c2", "c3", "c4", "c5", "c6", "c7"]);
+  expect(result.snapshot.posts.map(p => p.id)).toEqual(["5001", "5002", "5003", "5004"]);
+  expect(insightIds).toEqual(["5001", "5002", "5003", "5004"]);
+  expect(result.snapshot.hasMorePosts).toBe(false);
+  const expectedSince = String(Math.floor((now - 7 * DAY) / 1000));
+  expect(threadsUrls.every(url => url.searchParams.get("since") === expectedSince)).toBe(true);
+});
+
+test("repeated cursor stops safely with hasMorePosts true instead of looping", async () => {
+  const now = START + 20 * DAY, calls: string[] = [];
+  const result = await collect(graph({
+    "": { ids: ["6001"], next: "c1" },
+    c1: { ids: ["6002"], next: "c1" },
+  }, now, calls), now);
+  if (result.status !== "collected") throw new Error(result.status);
+  expect(calls).toEqual(["", "c1"]);
+  expect(result.snapshot.posts.map(p => p.id)).toEqual(["6001", "6002"]);
   expect(result.snapshot.hasMorePosts).toBe(true);
 });
 

@@ -44,8 +44,11 @@ const qualityTtl = (value: AccountQuality) => value.reasons.includes("profile_un
 const normalize = (text: string) => text.toLowerCase().replace(/https?:\/\/\S+/g, " ").replace(/[\s\p{P}\p{S}\d]+/gu, "");
 const bait = (text: string) => /스하리|반하리|맞팔|follow\s*(?:back|for\s*follow)|소통.*(?:환영|가요)|좋아요.*(?:반사|답방)/i.test(text);
 const personal = (text: string) => /(?:오늘|어제|우리|저는|나는|제가|내가|퇴근|출근|점심|아침|엄마|아빠|아이|산책|주말|내\s|my\s|I\s)/i.test(text);
-const COMMERCIAL_BIO = /쿠팡\s*파트너스|일정액의\s*수수료|핫딜\s*(?:공유|모음|추천|알림|채널|정보)|특가\s*(?:공유|모음|추천|알림|채널|정보)|최저가\s*(?:공유|모음|추천|알림)|사주\s*(?:상담|풀이|감정|봐드)|타로\s*(?:상담|리딩|봐드)|신점\s*상담|마케팅\s*(?:대행|문의|컨설팅)|협찬\s*문의|광고\s*문의|제휴\s*문의/i;
+const COMMERCIAL_BIO = /쿠팡\s*파트너스|일정액의\s*수수료|핫딜\s*(?:공유|모음|추천|알림|채널|정보)|특가\s*(?:공유|모음|추천|알림|채널|정보)|최저가\s*(?:공유|모음|추천|알림)|사주\s*(?:상담|풀이|감정|봐드)|타로\s*(?:상담|리딩|봐드)|신점\s*상담|마케팅\s*(?:대행|문의|컨설팅)|협찬\s*문의|광고\s*문의|제휴\s*문의|공동구매\s*(?:문의|진행|오픈)|공구\s*(?:문의|진행|오픈)|부업\s*(?:문의|모집|안내)|재택\s*부업|수익\s*화\s*(?:강의|코칭|컨설팅)|리딩방|선물\s*리딩|체험단\s*모집|계정\s*육성\s*대행|팔로워\s*(?:늘리기|판매|구매)|링크\s*클릭.*(?:수수료|적립)|알리\s*어필리에이트|스마트스토어\s*(?:운영|문의|대표)|비즈니스\s*문의|비즈\s*문의/i;
 export const isCommercialPromoBio = (bio: string): boolean => COMMERCIAL_BIO.test(bio);
+/** Pure reciprocity-bait farms and mass-follow spam accounts stay excluded from proactive discovery while keeping inbound untouched. */
+export const isLowQualityDiscoveryAccount = (quality: Pick<AccountQuality, "reasons">): boolean =>
+  quality.reasons.includes("generic_bait") || quality.reasons.includes("following_outlier");
 
 /** Text style alone never establishes automation, nor does an exchange invitation. */
 export function assessAccountQuality(evidence: AccountQualityEvidence): AccountQuality {
@@ -138,7 +141,7 @@ export async function qualityDiscoveryFilter(ports: QualityPorts): Promise<Disco
     const authorId = target.webActorId ?? `username:${target.username.toLowerCase()}`, now = ports.now();
     const prior = entries.find(e => e.authorId === authorId && now >= e.assessedAt && (
       e.verdict === "likely_automated" && now - e.assessedAt < QUALITY_TTL.likely_automated ||
-      e.reasons.includes("commercial_promo") && now - e.assessedAt < QUALITY_TTL.unknown));
+      (e.reasons.includes("commercial_promo") || isLowQualityDiscoveryAccount(e)) && now - e.assessedAt < QUALITY_TTL.unknown));
     if (!prior) return true;
     if (!logged.has(authorId)) {
       logged.add(authorId);

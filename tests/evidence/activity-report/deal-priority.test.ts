@@ -38,7 +38,7 @@ async function fixture(dir: string, day: number, hour = 16, legacy = false) {
 }
 
 test("the daily report pools the first complete 24–30h measurement, retaining explicit zero after the checkpoint rolls over", async () => {
-  const dir = await temporary(), first = await fixture(dir, 17), second = await fixture(dir, 18), third = await fixture(dir, 27);
+  const dir = await temporary(), first = await fixture(dir, 17), second = await fixture(dir, 18), third = await fixture(dir, 19);
   for (const snapshot of [first.capture(23, 10, 50), first.capture(24, 95, null), first.capture(25, 100, 2),
     first.capture(26, 125, 5), second.capture(24, 300, 0), third.capture(27, 400, 2)])
     await recordDealPriorityObservations(snapshot, dir);
@@ -51,7 +51,9 @@ test("the daily report pools the first complete 24–30h measurement, retaining 
   expect(result).toContain("기본 1편 CTR 0.00% (클릭 0 / 조회 300) · 우선 2편 CTR 0.80% (클릭 4 / 조회 500)");
   const ledger = await Bun.file(join(dir, `deal-priority-observations-${ACCOUNT.id}.json`)).text();
   expect(ledger).not.toContain("https://");
-  expect((await readDealReport(account(dir), Date.parse("2027-01-16T00:00:00+09:00"), null)).partners.join("\n")).not.toContain("16시");
+  // Report stays visible through Dec 26 (Dec 24 + 2 maturity days) and drops automatically on Dec 27.
+  expect((await readDealReport(account(dir), Date.parse("2026-12-26T09:00:00+09:00"), null)).partners.join("\n")).toContain("16시 상품 선정 실험");
+  expect((await readDealReport(account(dir), Date.parse("2026-12-27T09:00:00+09:00"), null)).partners.join("\n")).not.toContain("16시");
 });
 
 test("missing measurements, a different receipt, late publication, duplicate observations and reused URLs never become trial clicks", async () => {

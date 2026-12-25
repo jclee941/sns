@@ -18,7 +18,7 @@ const qz = "https://quasarzone.com/bbs/qb_saleinfo/views/";
 const arcaRow = (id: number, votes = 1) => `<div class="vrow hybrid"><div class="vrow-top deal">
   <span class="deal-store">쿠팡</span><a class="title hybrid-title" href="/b/hotdeal/${id}?p=1">탄산수
   <span class="info"><span class="comment-count">[3]</span></span></a></div>
-  <div class="vrow-bottom deal"><span class="deal-price">12,000원</span><time datetime="${iso()}">1분 전</time>
+  <div class="vrow-bottom deal"><span class="deal-price">16,000원</span><time datetime="${iso()}">1분 전</time>
   <span class="vcol col-rate">${votes}</span></div></div>`;
 function arcaPost(id: number, link = productUrl("111")) {
   const field = (label: string, value: string) => `<tr><td class="displayName"><span>${label}</span></td>
@@ -27,7 +27,7 @@ function arcaPost(id: number, link = productUrl("111")) {
     <div class="article-head"><div class="article-info"><span class="date"><time datetime="${iso()}"></time></span></div></div>
     <div class="article-body"><table class="table article-options">
       ${field("링크", `<a href="https://unsafelink.com/${link.replaceAll("&", "&amp;")}">상품 페이지</a>`)}
-      ${field("쇼핑몰", "쿠팡")}${field("상품명", "라임 &amp; 레몬 탄산수, 500ml, 24개")}${field("가격", "12,000원")}
+      ${field("쇼핑몰", "쿠팡")}${field("상품명", "라임 &amp; 레몬 탄산수, 500ml, 24개")}${field("가격", "16,000원")}
     </table></div><a href="${productUrl("555")}">댓글</a>`;
 }
 const qzRow = (id: number) => `<div class="v2-list-row v2-list-row--hotdeal" data-qc-board="qb_saleinfo">
@@ -45,7 +45,7 @@ const qzPost = (id: number, extra: Record<string, unknown> = {}) => `<head><scri
 
 test("Arca uses only fresh, numbered Coupang posts, extracts one option offline and ranks votes plus comments", async () => {
   const list = [arcaRow(11), arcaRow(12, 7), arcaRow(11), arcaRow(13).replace("쿠팡", "타사"),
-    arcaRow(14).replace(iso(), iso(13 * 3_600_000)), arcaRow(15).replace("12,000원", "4,000원"),
+    arcaRow(14).replace(iso(), iso(13 * 3_600_000)), arcaRow(15).replace("16,000원", "14,000원"),
     arcaRow(16).replace("/b/hotdeal/", "https://evil.test/b/hotdeal/"),
     arcaRow(17).replace("hybrid\"", "hybrid closed\""), arcaRow(18).replace(iso(), iso(-1000)),
     arcaRow(19, 100).replace(iso(), iso(7 * 3_600_000))].join("");
@@ -62,7 +62,7 @@ test("Arca uses only fresh, numbered Coupang posts, extracts one option offline 
     expect(Object.fromEntries(req.headers)).toEqual({ "user-agent": DEAL_UA });
   }
   expect(result[0]).toEqual({ source: "arca", shop: "쿠팡", community: "아카라이브", title: "라임 & 레몬 탄산수, 500ml, 24개",
-    price: 12_000, postedAt: iso(), targetUrl: productUrl("111"), hot: true, tags: [] });
+    price: 16_000, postedAt: iso(), targetUrl: productUrl("111"), hot: true, tags: [] });
   expect(result[1]?.hot).toBeUndefined();
 });
 
@@ -71,8 +71,8 @@ test("Arca refuses unbound, ambiguous and changed post fields without opening an
   for (const post of [arcaPost(42), arcaPost(41, "https://link.coupang.com/a/short"),
     arcaPost(41, "https://www.coupang.com.evil.test/vp/products/111?itemId=100"),
     arcaPost(41, productUrl("111") + "&itemId=200"), arcaPost(41, "https://www.coupang.com/vp/products/111"),
-    page.replace("쿠팡", "타사"), page.replace("12,000원", "13,000원"), page.replace(iso(), iso(13 * 3_600_000)),
-    page.replace("탄산수", "품절"), page.replace("</table>", "<tr><td>가격</td><td>12,000원</td></tr></table>"),
+    page.replace("쿠팡", "타사"), page.replace("16,000원", "17,000원"), page.replace(iso(), iso(13 * 3_600_000)),
+    page.replace("탄산수", "품절"), page.replace("</table>", "<tr><td>가격</td><td>16,000원</td></tr></table>"),
     page.replace("</a>", '</a><a href="https://example.test/extra">링크</a>')]) {
     const reads: string[] = [];
     expect(await discoverArca(async req => {
@@ -81,6 +81,14 @@ test("Arca refuses unbound, ambiguous and changed post fields without opening an
     }, NOW)).toEqual([]);
     expect(reads).toEqual([ARCA_LIST, ARCA_LIST + "/41"]);
   }
+  // Spaced KRW ("16,000 원") on Arca and delivery prefixes ("[쿠팡/와우]") on Quasarzone parse cleanly.
+  const spaced = await discoverArca(async req =>
+    new Response(req.url === ARCA_LIST ? arcaRow(41) : page.replace("16,000원", "16,000 원")), NOW);
+  expect(spaced).toHaveLength(1);
+  expect(spaced[0]?.price).toBe(16_000);
+  const prefixed = await discoverQuasarzone(async req =>
+    new Response(req.url === QUASARZONE_LIST ? qzRow(1) : qzPost(1).replace("[쿠팡] 물티슈 20팩", "[쿠팡/와우] 물티슈 20팩")), NOW);
+  expect(prefixed[0]?.title).toBe("물티슈 20팩");
 });
 
 test("Quasarzone matches both structured records to the exact live post and ignores ended, ad and old rows", async () => {
@@ -127,23 +135,21 @@ const env = { SNS_PERSONA: "eunji", THREADS_USERNAME: ACCOUNT.username, THREADS_
 const partnerRow = (productId: string, name: string, price: number) => ({
   productId, name, price, itemId: "100", vendorItemId: "200", imageUrl: "https://thumbnail.coupangcdn.com/test.jpg",
 });
-test("defaults use both direct boards, retain a cross-post hot signal and bind only the cited option from Partners", async () => {
+test("defaults use both direct boards, omit blocked jirum/algumon, retain a cross-post hot signal and bind only the cited option from Partners", async () => {
   const dataDir = await temporary(), queries: string[] = [], links: string[] = [], reads: string[] = [];
-  const direct = partnerRow("111", "라임 & 레몬 탄산수", 12000);
+  const direct = partnerRow("111", "라임 & 레몬 탄산수", 16000);
   const api: CoupangPartnersApi = {
     goldbox: async () => [partnerRow("222", "물티슈 20팩", 18000)],
     search: async keyword => { queries.push(keyword); return [{ ...direct, itemId: "999" }, direct]; },
     deeplink: async url => { links.push(url); return "https://link.coupang.com/a/" + new URL(url).pathname.split("/").at(-1); },
   };
-  const jirum = { mallName: "쿠팡", isEnd: false, isHot: true, title: "라임 & 레몬 탄산수 500ml 24개", price: "12,000원",
-    url: ARCA_LIST + "/11", postedAt: iso() };
+  const ruliwebList = `<tr class="table_body"><td class="id">601</td><td class="subject"><a class="subject_link" href="/market/board/1020/read/601">[쿠팡] 라임 &amp; 레몬 탄산수 500ml 24개 (16,000원/무료)</a></td><td class="recomd">12</td></tr>`;
+  const ruliwebPost = `<meta property="og:title" content="[쿠팡] 라임 &amp; 레몬 탄산수 500ml 24개 (16,000원/무료)"/>`;
   const result = await runDealCollect(["run"], { dataDir, environment: async () => env, now: () => NOW, partners: () => api,
     fetch: async req => {
       reads.push(req.url);
-      if (req.url === RULIWEB_LIST) return new Response("");
-      if (req.url === JIRUM_LIST) return new Response(`<script>window.q.push(${JSON.stringify({ mutations: [],
-        queries: [{ state: { data: [jirum] } }] })});</script>`);
-      if (req.url === JIRUM_HOME) return new Response("");
+      if (req.url === RULIWEB_LIST) return new Response(ruliwebList);
+      if (req.url === "https://bbs.ruliweb.com/market/board/1020/read/601") return new Response(ruliwebPost);
       if (req.url === ARCA_LIST) return new Response(arcaRow(11));
       if (req.url === ARCA_LIST + "/11") return new Response(arcaPost(11));
       if (req.url === QUASARZONE_LIST) return new Response(qzRow(21));
@@ -153,18 +159,18 @@ test("defaults use both direct boards, retain a cross-post hot signal and bind o
       throw new Error("unexpected request");
     } });
   expect(result).toMatchObject({ status: "collected", products: 2,
-    dropReasons: { "jirum/selection/duplicate_post": 1, "goldbox/selection/duplicate_post": 1 },
+    dropReasons: { "ruliweb/selection/duplicate_post": 1, "goldbox/selection/duplicate_post": 1 },
     sourceCounts: { arca: { discovered: 1, qualified: 1, selected: 1 }, quasarzone: { discovered: 1, qualified: 1, selected: 1 } } });
-  expect(reads.some(url => url.includes("algumon"))).toBe(false);
+  expect(reads.some(url => url.includes("algumon") || url.includes("jirum-alarm"))).toBe(false);
   expect(queries).toEqual(["라임 & 레몬 탄산수 500ml 24개"]);
   expect(links.sort()).toEqual([productUrl("111"), productUrl("222")]);
   const stored = (await readDealBatch(dataDir, ACCOUNT.id))!.products;
   expect(stored.every(dealProductValid)).toBe(true);
   const soda = stored.find(p => p.source === "arca")!;
-  expect(soda).toMatchObject({ itemId: "100", communityHot: true, community: "아카라이브", salePrice: 12000 });
+  expect(soda).toMatchObject({ itemId: "100", communityHot: true, community: "아카라이브", salePrice: 16000 });
   expect(dealProductValid({ ...soda, itemId: undefined })).toBe(false);
   expect(dealProductValid({ ...soda, itemId: "999" })).toBe(false);
-  expect(dealUnitOffer(soda)?.unitPrice).toContain("500원");
+  expect(dealUnitOffer(soda)?.unitPrice).toContain("667원");
 });
 
 test("a direct deal never accepts a short link that omits or changes the verified option", async () => {
@@ -189,7 +195,7 @@ test("a cheaper sibling cannot revive a direct deal after its exact option went 
   const result = await runDealCollect(["run"], {
     dataDir, environment: async () => ({ ...env, SNS_DEAL_SOURCE: "arca" }), now: () => NOW,
     partners: () => ({
-      search: async () => [{ ...exact, itemId: "999", price: 12_000 }, exact],
+      search: async () => [{ ...exact, itemId: "999", price: 16_000 }, exact],
       deeplink: async url => { linked.push(url); throw new Error("expired offer"); },
     }),
     fetch: async req => new Response(req.url === ARCA_LIST ? arcaRow(11) : arcaPost(11)),
@@ -205,7 +211,7 @@ test("same title and price do not merge distinct items and the batch keeps one p
   const item = (id: string) => productUrl("111").replace("itemId=100", "itemId=" + id).replace("vendorItemId=200", "vendorItemId=2" + id);
   const api: CoupangPartnersApi = {
     bestCategories: async () => ["11", "12"].map(id => ({
-      ...partnerRow("111", "라임 & 레몬 탄산수", 12000), itemId: id, vendorItemId: "2" + id,
+      ...partnerRow("111", "라임 & 레몬 탄산수", 16000), itemId: id, vendorItemId: "2" + id,
     })),
     search: async () => { throw new Error("both options are in the catalog"); },
     deeplink: async url => {

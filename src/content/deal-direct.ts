@@ -15,7 +15,7 @@ interface Offer { title: string; price: number; url: string; postedAt: string }
 const clean = (s: string) => decodeDealAttribute(s).replace(/\s+/gu, " ").trim();
 const heat = (row: Listing) => (Number.parseInt(row.votes, 10) || 0) + (Number.parseInt(row.replies.replace("[", ""), 10) || 0);
 const won = (raw: string) => {
-  const amount = /^(?:([0-9,]+)원|[￦₩]\s*([0-9,]+))$/u.exec(raw.trim());
+  const amount = /^(?:([0-9,]+)\s*원|[￦₩]\s*([0-9,]+))$/u.exec(raw.trim());
   const digits = amount?.[1] ?? amount?.[2] ?? "";
   return /^(?:\d{1,3}(?:,\d{3})+|\d+)$/u.test(digits) ? Number(digits.replaceAll(",", "")) : 0;
 };
@@ -130,8 +130,8 @@ async function quasarzoneOffer(html: string, post: string): Promise<Offer | null
       offer.availability !== "https://schema.org/InStock" || !isRecord(offer.seller) || offer.seller.name !== "쿠팡" ||
       typeof offer.url !== "string" || typeof offer.price !== "number" &&
         (typeof offer.price !== "string" || !/^\d+$/u.test(offer.price))) continue;
-    return { title: clean(product.name).replace(/^\[쿠팡\]\s*/u, ""), price: Number(offer.price),
-      url: offer.url, postedAt: article.datePublished };
+    return { title: clean(product.name).replace(/^\[쿠팡(?:\s*[/·]?\s*(?:와우|로켓|로켓와우|무배|와우무배))?\]\s*/u, ""),
+      price: Number(offer.price), url: offer.url, postedAt: article.datePublished };
   }
   return null;
 }
