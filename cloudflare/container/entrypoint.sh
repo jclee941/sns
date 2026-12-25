@@ -106,7 +106,12 @@ if [ "$MODE" != "active" ]; then
 fi
 
 echo '{"event":"cf_entrypoint","mode":"active","step":"restore_start"}'
-/usr/local/bin/sns-cf-run --env-file "$SECRET_DIR/r2.env" direct /usr/local/bin/bun /opt/sns-cf/r2-state.ts restore @container
+RESTORE_PID=""
+trap 'trap "" TERM INT; [ -n "$RESTORE_PID" ] && { kill -TERM "$RESTORE_PID" 2>/dev/null || true; wait "$RESTORE_PID" 2>/dev/null || true; }; exit 143' TERM INT
+/usr/local/bin/sns-cf-run --env-file "$SECRET_DIR/r2.env" direct /usr/local/bin/bun /opt/sns-cf/r2-state.ts restore @container &
+RESTORE_PID=$!
+wait "$RESTORE_PID"
+trap - TERM INT
 
 # Expose /state/locks at /locks (scheduler.ts deal-generate locks /locks/deal-generation.lock).
 if [ ! -e /locks ]; then
@@ -132,6 +137,7 @@ echo '{"event":"cf_entrypoint","mode":"active","step":"supervisord_start"}'
 SUP_PID=$!
 
 shutdown() {
+  trap '' TERM INT
   echo '{"event":"cf_entrypoint","step":"shutdown_start"}'
   kill -TERM "$SUP_PID" 2>/dev/null || true
   wait "$SUP_PID" 2>/dev/null || true
@@ -141,8 +147,8 @@ shutdown() {
 }
 
 trap shutdown TERM INT
-wait "$SUP_PID"
-STATUS=$?
+STATUS=0
+wait "$SUP_PID" || STATUS=$?
 echo "{\"event\":\"cf_entrypoint\",\"step\":\"supervisord_exited\",\"status\":$STATUS}"
 /usr/local/bin/sns-cf-run --env-file "$SECRET_DIR/r2.env" direct /usr/local/bin/bun /opt/sns-cf/r2-state.ts flush @container || true
 exit "$STATUS"
