@@ -30,6 +30,7 @@
    ```bash
    (cd cloudflare && bunx wrangler deploy --config wrangler.local.jsonc)
    ```
+   `SNS_CF_MODE` 시크릿 또는 컨테이너 이미지 다이제스트가 변경되면 `SnsContainer`가 다음 요청·알람·크론에서 기존 컨테이너에 `SIGTERM`(R2 flush 포함)을 보내고 새 모드·이미지로 자동 재기동합니다.
 
 시크릿은 컨테이너 기동 시 `0600` 개별 파일(`/run/sns-cf-secrets/{proxy,r2,coupang,public-data,runtime-config}.env`)로 분리된 뒤 환경에서 `unset`됩니다. Chromium 프로세스는 `NO_PROXY`, `no_proxy`, `SNS_PUBLIC_BASE_URL`, `SNS_DEFAULT_LLM_BASE_URL`, `SNS_NO_PROXY_EXTRA` 및 외부 연동 시크릿을 상속하지 않습니다.
 

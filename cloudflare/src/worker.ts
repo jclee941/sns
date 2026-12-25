@@ -1,4 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
+import {
+  ContainerLifecycleGate,
+  planContainerTransition,
+  stopContainerGracefully,
+  type ContainerMode,
+} from "./lifecycle";
 
 interface Env {
   SNS_CONTAINER: DurableObjectNamespace<SnsContainer>;
@@ -73,8 +79,7 @@ function decodeBounded(bytes: Uint8Array): { readonly text: string; readonly tru
 }
 
 export class SnsContainer extends DurableObject<Env> {
-  private startPromise: Promise<void> | undefined;
-  private restartPromise: Promise<void> | undefined;
+  private readonly lifecycleGate = new ContainerLifecycleGate();
   private monitoring: Promise<void> | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -84,8 +89,15 @@ export class SnsContainer extends DurableObject<Env> {
     }
   }
 
-  private configuredMode(): "active" | "standby" {
+  private configuredMode(): ContainerMode {
     return this.env.SNS_CF_MODE === "active" ? "active" : "standby";
+  }
+
+  private resolveBaseImage(container: NonNullable<DurableObjectState["container"]>): string {
+    const images = (container.images ?? {}) as unknown as Record<string, string | undefined>;
+    const imageRef = images["base"]?.trim();
+    if (!imageRef) throw new Error("container_image_missing");
+    return imageRef;
   }
 
   private containerEnv(): Record<string, string> {
@@ -124,14 +136,17 @@ export class SnsContainer extends DurableObject<Env> {
   private observeExit(): void {
     const container = this.ctx.container;
     if (!container || this.monitoring) return;
-    this.monitoring = container
+    const monitorPromise = container
       .monitor()
       .then(() => console.log(JSON.stringify({ event: "sns_container_exited", code: 0 })))
       .catch(err => console.error(JSON.stringify({ event: "sns_container_failed", message: err instanceof Error ? err.message.slice(0, 200) : "unknown" })))
       .finally(() => {
-        this.monitoring = undefined;
+        if (this.monitoring === monitorPromise) {
+          this.monitoring = undefined;
+        }
       });
-    this.ctx.waitUntil(this.monitoring);
+    this.monitoring = monitorPromise;
+    this.ctx.waitUntil(monitorPromise);
   }
 
   private async ensureAlarm(): Promise<void> {
@@ -142,33 +157,80 @@ export class SnsContainer extends DurableObject<Env> {
     }
   }
 
-  private async ensureStarted(): Promise<void> {
-    if (this.restartPromise) await this.restartPromise.catch(() => {});
-    if (this.startPromise) return this.startPromise;
-    this.startPromise = (async () => {
-      const container = this.ctx.container;
-      if (!container) throw new Error("container_binding_missing");
-      if (!container.running) {
-        const images = container.images as unknown as Record<string, string>;
-        const imageRef = images["base"];
-        if (!imageRef) throw new Error("container_image_missing");
-        const mode = this.configuredMode();
-        container.start({
-          image: imageRef,
-          instance: INSTANCE_SPEC,
-          enableInternet: true,
-          env: this.containerEnv(),
-        });
-        await this.ctx.storage.put("lastStartedAt", Date.now());
-        await this.ctx.storage.put("startedMode", mode);
-      }
-      this.observeExit();
-      await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
-      await this.ensureAlarm();
-    })().finally(() => {
-      this.startPromise = undefined;
+  private async stopInline(container: NonNullable<DurableObjectState["container"]>): Promise<void> {
+    await stopContainerGracefully(container, {
+      onDestroyError: err => {
+        console.error(JSON.stringify({
+          event: "sns_container_destroy_failed",
+          message: err instanceof Error ? err.message.slice(0, 200) : "unknown",
+        }));
+      },
     });
-    return this.startPromise;
+  }
+
+  private async startInline(
+    container: NonNullable<DurableObjectState["container"]>,
+    imageRef: string,
+    mode: ContainerMode,
+  ): Promise<void> {
+    if (container.running) {
+      throw new Error("container_stop_failed");
+    }
+    this.monitoring = undefined;
+    container.start({
+      image: imageRef,
+      instance: INSTANCE_SPEC,
+      enableInternet: true,
+      env: this.containerEnv(),
+    });
+    this.observeExit();
+    await this.ctx.storage.put({
+      lastStartedAt: Date.now(),
+      startedMode: mode,
+      startedImage: imageRef,
+    });
+    await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+    await this.ensureAlarm();
+  }
+
+  private async ensureStarted(): Promise<void> {
+    return this.lifecycleGate.runEnsure(
+      async () => {
+        const container = this.ctx.container;
+        if (!container) throw new Error("container_binding_missing");
+        const imageRef = this.resolveBaseImage(container);
+        const mode = this.configuredMode();
+        const [startedMode, startedImage] = await Promise.all([
+          this.ctx.storage.get<string>("startedMode"),
+          this.ctx.storage.get<string>("startedImage"),
+        ]);
+        const plan = planContainerTransition({
+          running: Boolean(container.running),
+          configuredMode: mode,
+          startedMode,
+          targetImage: imageRef,
+          startedImage,
+        });
+        if (plan.action === "recycle") {
+          console.log(JSON.stringify({
+            event: "sns_container_auto_recycle",
+            reason: plan.reason,
+            fromMode: startedMode ?? null,
+            toMode: mode,
+            imageChanged: startedImage !== imageRef,
+          }));
+          await this.stopInline(container);
+        }
+        if (plan.action === "start" || plan.action === "recycle") {
+          await this.startInline(container, imageRef, mode);
+        } else {
+          this.observeExit();
+          await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
+          await this.ensureAlarm();
+        }
+      },
+      p => this.ctx.waitUntil(p),
+    );
   }
 
   private async waitReady(maxSeconds: number): Promise<boolean> {
@@ -259,14 +321,22 @@ export class SnsContainer extends DurableObject<Env> {
       if (url.pathname === "/_cf/status" && request.method === "GET") {
         await this.ensureStarted();
         const configuredMode = this.configuredMode();
-        const lastStartedAt = await this.ctx.storage.get<number>("lastStartedAt");
-        const startedMode = (await this.ctx.storage.get<string>("startedMode")) ?? configuredMode;
-        const latestSnapshot = await this.ctx.storage.get<StoredSnapshot>("latestSnapshot");
+        const [lastStartedAt, startedModeRaw, startedImage, latestSnapshot] = await Promise.all([
+          this.ctx.storage.get<number>("lastStartedAt"),
+          this.ctx.storage.get<string>("startedMode"),
+          this.ctx.storage.get<string>("startedImage"),
+          this.ctx.storage.get<StoredSnapshot>("latestSnapshot"),
+        ]);
+        const startedMode = startedModeRaw ?? configuredMode;
+        const targetImage = this.ctx.container ? this.resolveBaseImage(this.ctx.container) : null;
         const result: Record<string, unknown> = {
           running: Boolean(this.ctx.container?.running),
           configuredMode,
           startedMode,
           modeMismatch: configuredMode !== startedMode,
+          targetImage,
+          startedImage: startedImage ?? null,
+          imageMismatch: targetImage !== null && startedImage !== targetImage,
           lastStartedAt: lastStartedAt ?? null,
           latestSnapshot: latestSnapshot ?? null,
         };
@@ -351,55 +421,23 @@ export class SnsContainer extends DurableObject<Env> {
       }
 
       if (url.pathname === "/_cf/restart" && request.method === "POST") {
-        if (this.restartPromise) {
-          await this.restartPromise.catch(() => {});
-          return jsonNoStore({ ok: true, restarting: true, joined: true, mode: this.configuredMode() });
-        }
-        const doRestart = (async () => {
-          if (this.startPromise) await this.startPromise.catch(() => {});
-          const container = this.ctx.container;
-          if (container?.running) {
-            try {
-              container.signal(15);
-            } catch {
-              // Fall through to destroy
-            }
-            const exitWait = container.monitor().then(() => "exited").catch(() => "exited");
-            const timeoutWait = new Promise<string>(resolve => setTimeout(() => resolve("timeout"), 65_000));
-            const outcome = await Promise.race([exitWait, timeoutWait]);
-            if (outcome === "timeout" && container.running) {
-              await container.destroy().catch(() => {});
-              await new Promise(resolve => setTimeout(resolve, 2_000));
-            }
-          }
-          // Inline start without awaiting restartPromise to avoid self-deadlock.
-          if (container && !container.running) {
-            const images = container.images as unknown as Record<string, string>;
-            const imageRef = images["base"];
-            if (!imageRef) throw new Error("container_image_missing");
+        const { joined } = await this.lifecycleGate.runRestart(
+          async () => {
+            const container = this.ctx.container;
+            if (!container) throw new Error("container_binding_missing");
+            const imageRef = this.resolveBaseImage(container);
             const mode = this.configuredMode();
-            container.start({
-              image: imageRef,
-              instance: INSTANCE_SPEC,
-              enableInternet: true,
-              env: this.containerEnv(),
-            });
-            await this.ctx.storage.put("lastStartedAt", Date.now());
-            await this.ctx.storage.put("startedMode", mode);
-          }
-          this.observeExit();
-          await container?.setInactivityTimeout(INACTIVITY_TIMEOUT_MS).catch(() => {});
-          await this.ensureAlarm();
-        })();
-        this.restartPromise = doRestart;
-        try {
-          await doRestart;
-        } finally {
-          this.restartPromise = undefined;
-        }
+            if (container.running) {
+              await this.stopInline(container);
+            }
+            await this.startInline(container, imageRef, mode);
+          },
+          p => this.ctx.waitUntil(p),
+        );
         return jsonNoStore({
           ok: true,
           restarting: true,
+          ...(joined ? { joined: true } : {}),
           mode: this.configuredMode(),
         });
       }
@@ -457,6 +495,13 @@ export default {
   },
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const stub = env.SNS_CONTAINER.getByName(SINGLETON_NAME);
-    ctx.waitUntil(stub.ensureAlive());
+    ctx.waitUntil(
+      stub.ensureAlive().catch(err => {
+        console.error(JSON.stringify({
+          event: "sns_scheduled_error",
+          message: err instanceof Error ? err.message.slice(0, 200) : "unknown",
+        }));
+      }),
+    );
   },
 } satisfies ExportedHandler<Env>;
