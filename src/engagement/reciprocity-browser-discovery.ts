@@ -2,7 +2,7 @@ import type { PersonaId } from "../config/personas";
 import { dailyConversationTopic } from "../content/conversation";
 import { readPersonaGenerationContext, type PersonaContextReader } from "../content/persona-generation-context";
 import { LLM_CALL_TIMEOUT_MS, ReciprocityCommentError, writeReciprocityComment } from "../content/writer";
-import { accountQuality, qualityDiscoveryFilter, rankQualityCandidates } from "./account-quality";
+import { accountQuality, isLowQualityDiscoveryAccount, qualityDiscoveryFilter, rankQualityCandidates } from "./account-quality";
 import type { BrowserBlocked, BrowserCandidate, BrowserResult, DiscoveryFilter, DiscoveryHint } from "./browser";
 import { readFailureScope } from "./browser";
 import { confirmFinalComment } from "./comment-confirmation";
@@ -136,12 +136,21 @@ export async function runBrowserReciprocity(options: {
     }
     const ranked = await rankQualityCandidates(ports, candidates);
     if (ranked.status === "blocked") return { code: 1, value: ranked };
-    for (const { candidate, quality } of ranked.value) {
+    const ordered = phase.source === "discovery"
+      ? [...ranked.value].sort((a, b) =>
+        Number(b.quality.verdict === "human") - Number(a.quality.verdict === "human") ||
+        Number(buyerTopicText(b.candidate.text)) - Number(buyerTopicText(a.candidate.text)) ||
+        Number(!!dailyConversationTopic(b.candidate.text)) - Number(!!dailyConversationTopic(a.candidate.text)))
+      : ranked.value;
+    for (const { candidate, quality } of ordered) {
       if (quality.verdict === "likely_automated") {
         skipped.push({ username: candidate.username, reason: "account_quality_automated" }); continue;
       }
       if (phase.source === "discovery" && (isCommercialDiscoveryHandle(candidate.username) || quality.reasons.includes("commercial_promo"))) {
         skipped.push({ username: candidate.username, reason: "commercial_actor" }); continue;
+      }
+      if (phase.source === "discovery" && isLowQualityDiscoveryAccount(quality)) {
+        skipped.push({ username: candidate.username, reason: "account_quality_low" }); continue;
       }
       if (seen.has(candidate.id)) continue;
       seen.add(candidate.id);
@@ -339,7 +348,7 @@ export async function runInvitationFirst(options: {
     // Only reuse actor-level decisions; a different post may have valid content or reply inventory.
     if (lazyDiscovery && (reason === "author_cooldown" || reason === "target_pending" ||
       reason === "reengage_not_following" || reason === "reengage_not_mutual" ||
-      reason === "commercial_actor" || reason === "follow_provider_wait")) {
+      reason === "commercial_actor" || reason === "account_quality_low" || reason === "follow_provider_wait")) {
       for (const key of actorKeys(candidate)) decidedActors.add(key);
     }
     return remember(candidate, discoveryOnly && !discoverySkipReason(reason) ? "recently_checked" : reason);
@@ -374,13 +383,21 @@ export async function runInvitationFirst(options: {
       const eligible = discovered.value.filter(candidate => !excluded(candidate.id));
       const ranked = await exchangeStage(EXCHANGE.select, () => rankQualityCandidates(ports, eligible));
       if (ranked.status === "blocked") return ranked;
-      return { status: "ok", value: ranked.value.flatMap(({ candidate, quality }) => {
+      const ordered = [...ranked.value].sort((a, b) =>
+        Number(b.quality.verdict === "human") - Number(a.quality.verdict === "human") ||
+        Number(buyerTopicText(b.candidate.text)) - Number(buyerTopicText(a.candidate.text)) ||
+        Number(!!dailyConversationTopic(b.candidate.text)) - Number(!!dailyConversationTopic(a.candidate.text)));
+      return { status: "ok", value: ordered.flatMap(({ candidate, quality }) => {
         if (quality.verdict === "likely_automated") {
           skipped.push({ username: candidate.username, reason: "account_quality_automated" });
           return [];
         }
         if (isCommercialDiscoveryHandle(candidate.username) || quality.reasons.includes("commercial_promo")) {
           skipped.push({ username: candidate.username, reason: "commercial_actor" });
+          return [];
+        }
+        if (isLowQualityDiscoveryAccount(quality)) {
+          skipped.push({ username: candidate.username, reason: "account_quality_low" });
           return [];
         }
         return [{ ...candidate, verify: async () => ({ status: "ok" as const, value: candidate }) }];
@@ -408,18 +425,18 @@ export async function runInvitationFirst(options: {
       listedActors.add(key);
     }
     const followHeld = refusals !== null || (options.followRetryAt ?? 0) > ports.now();
-    const orderedFirstHints = lazyDiscovery
-      ? firstHints.toSorted((a, b) => {
-        const reA = Number(engagedActor(snapshot, { targetUsername: a.username, targetWebId: a.webActorId }));
-        const reB = Number(engagedActor(snapshot, { targetUsername: b.username, targetWebId: b.webActorId }));
-        // Owner 2026-12-04 ("먼저 고르기"): within a group, not-recently-checked posts still come first, then those whose
-        // listed text is about living alone, housekeeping or shopping.
-        return (followHeld ? reB - reA : reA - reB) || Number(recent(a.id)) - Number(recent(b.id)) ||
-          Number(buyerTopicText(b.searchText)) - Number(buyerTopicText(a.searchText)) ||
-          Number(!!dailyConversationTopic(b.searchText)) - Number(!!dailyConversationTopic(a.searchText));
-      })
-      : firstHints;
-    for (const hint of [...orderedFirstHints, ...alternateHints]) {
+    const compareHints = (a: DiscoveryHint, b: DiscoveryHint) => {
+      const reA = Number(engagedActor(snapshot, { targetUsername: a.username, targetWebId: a.webActorId }));
+      const reB = Number(engagedActor(snapshot, { targetUsername: b.username, targetWebId: b.webActorId }));
+      // Owner 2026-12-04 ("먼저 고르기"): within a group, not-recently-checked posts still come first, then those whose
+      // listed text is about living alone, housekeeping, electronics or shopping.
+      return (followHeld ? reB - reA : reA - reB) || Number(recent(a.id)) - Number(recent(b.id)) ||
+        Number(buyerTopicText(b.searchText)) - Number(buyerTopicText(a.searchText)) ||
+        Number(!!dailyConversationTopic(b.searchText)) - Number(!!dailyConversationTopic(a.searchText));
+    };
+    const orderedFirstHints = lazyDiscovery ? firstHints.toSorted(compareHints) : firstHints;
+    const orderedAlternateHints = lazyDiscovery ? alternateHints.toSorted(compareHints) : alternateHints;
+    for (const hint of [...orderedFirstHints, ...orderedAlternateHints]) {
       if (verifiedCount >= options.limit) break;
       if (excluded(hint.id) || decided(hint)) continue;
       if (lazyDiscovery && !include(hint)) continue; // Recheck against receipts added since the search page was read.
@@ -458,6 +475,11 @@ export async function runInvitationFirst(options: {
         }
         if (isCommercialDiscoveryHandle(candidate.username) || quality.value.reasons.includes("commercial_promo")) {
           const stopped = await skip(candidate, "commercial_actor");
+          if (stopped) return stopped;
+          continue;
+        }
+        if (isLowQualityDiscoveryAccount(quality.value)) {
+          const stopped = await skip(candidate, "account_quality_low");
           if (stopped) return stopped;
           continue;
         }

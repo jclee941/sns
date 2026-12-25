@@ -1,5 +1,6 @@
 import { COALESCED, QUEUE_CLI } from "../config/publish-queue";
 import { watchPriceRequests } from "../content/deal-price-signal";
+import { DEAL_AUTO_SLOTS } from "../content/deal-slot-policy";
 import { activePublishEntry, createDiagnosticsCollector, jobFailureKey, nextJobOutcome, observeRunOutput, readJobOutcome, saveJobOutcome, TARGET_SCOPED_FAILURE_KEY } from "./job-outcomes";
 import type { JobOutcome, JobRunOutcome, RunObservation } from "./job-outcomes";
 
@@ -28,24 +29,37 @@ const directJob = <T extends JobMeta>(script: string, args: readonly string[], m
   ({ ...meta, argv: [BUN, script, ...args] as const });
 
 // A queued deal cannot interrupt a holder that has already begun a multi-target engagement run.
-// Leave the first three minutes of the three deal hours for its preview, price checks and publication.
+// Leave the first three minutes of each automatic deal hour for its preview, price checks and publication.
+const DEAL_PUBLISH_HOURS = new Set<number>(DEAL_AUTO_SLOTS.map(slot => slot.publishHour));
+const compactHours = (hours: readonly number[]): string => {
+  const ranges: string[] = [];
+  for (let i = 0; i < hours.length; ) {
+    const start = hours[i]!;
+    let end = start;
+    while (i + 1 < hours.length && hours[i + 1] === end + 1) end = hours[++i]!;
+    ranges.push(start === end ? String(start) : `${start}-${end}`);
+    i++;
+  }
+  return ranges.join(",");
+};
+const ORDINARY_ENGAGEMENT_HOURS = compactHours(Array.from({ length: 24 }, (_, hour) => hour).filter(hour => !DEAL_PUBLISH_HOURS.has(hour)));
+const DEAL_ENGAGEMENT_HOURS = compactHours([...DEAL_PUBLISH_HOURS].sort((a, b) => a - b));
 const engagementSchedule = (ordinaryMinutes: string, dealMinutes: string) => ({
-  schedule: `${ordinaryMinutes} 0-11,13-15,17-19,21-23 * * *`,
-  dealHourSchedule: `${dealMinutes} 12,16,20 * * *`,
+  schedule: `${ordinaryMinutes} ${ORDINARY_ENGAGEMENT_HOURS} * * *`,
+  dealHourSchedule: `${dealMinutes} ${DEAL_ENGAGEMENT_HOURS} * * *`,
 });
 
 export const JOBS = {
-  // Owner 2026-12-11: after a Meta "Confirm you're human" checkpoint, outreach jobs tick slightly less often.
-  // Three turns per hour. Each run still spends one 600 s lock-entry budget and coalesces behind an active run.
+  // Rebalanced to 2 turns/hour so inbound returns stay responsive without flooding outbound reciprocity volume.
+  // Each run still spends one 600 s lock-entry budget and coalesces behind an active run.
   // Phase admission and the job budget both start inside the publish lock.
   exchange: queuedJob("exchange", "src/engagement/reciprocity-cli.ts", ["run", "--execute", "--native-api", "--all-interactions", "--limit", "20"], {
-    ...engagementSchedule("1,21,41", "5,21,41"), timeout: 1200,
+    ...engagementSchedule("1,31", "5,31"), timeout: 1200,
   }),
-  // The admitted run reserves 420 s for generation and bundle settlement before each comment.
-  // Most runs hold the shared lock for 70-106 s and end deferred; idle stretches return that time to the other waiters.
-  // More discovery turns without changing one-bundle admission, active-run suppression or the shared lock.
-  invitations: queuedJob("invitations", "src/engagement/reciprocity-cli.ts", ["run", "--execute", "--native-api", "--invitation-first", "--discovery-only", "--limit", "20"], {
-    ...engagementSchedule("*/15", "3,15,30,45"), timeout: 900, idleStretch: { runs: 3, minutes: 20 },
+  // Rebalanced to 2 turns/hour with a tighter per-run scan limit (10) and 45m idle stretch so outbound reciprocity
+  // does not drown own-post reach and buyer-interest followers stay prioritized.
+  invitations: queuedJob("invitations", "src/engagement/reciprocity-cli.ts", ["run", "--execute", "--native-api", "--invitation-first", "--discovery-only", "--limit", "10"], {
+    ...engagementSchedule("0,30", "3,30"), timeout: 900, idleStretch: { runs: 3, minutes: 45 },
   }),
   // Independent admission under the existing reactor grant; failed owed-return discovery cannot consume this turn.
   followers: queuedJob("followers", "src/engagement/reciprocity-cli.ts", ["run", "--execute", "--native-api", "--followers-only", "--limit", "10"], {

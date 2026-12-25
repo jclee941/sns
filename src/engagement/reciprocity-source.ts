@@ -7,16 +7,16 @@ import type { ReciprocitySource } from "./reciprocity-journal";
 import type { ReciprocityTarget } from "./reciprocity";
 
 const MAX_AGE = 7 * 86_400_000;
-const EXCLUDED = /https?:\/\/|www\.|쿠팡|파트너스|수수료|공구|협찬|유료광고|선거|정치|투자|대출|코인|치료|의학|카지노/;
+const EXCLUDED = /https?:\/\/|www\.|쿠팡|파트너스|수수료|공구|협찬|유료광고|선거|정치|투자|대출|코인|치료|의학|카지노|리딩방|부업\s*문의|재택\s*부업|수익\s*인증|무료\s*상담|사주\s*상담|타로\s*상담|신점\s*상담|오픈\s*채팅|카톡\s*문의|(?:디엠|DM)\s*문의|마케팅\s*대행|계정\s*판매|팔로워\s*구매|체험단\s*모집|원고료/i;
 export const hasExcludedReciprocityContent = (text: string): boolean => EXCLUDED.test(text);
-const COMMERCIAL_HANDLE_SEGMENT = /(?:^|[._])(?:official|hotdeal|deal|deals|coupang|coupa|partners|shopping|shop|store|mall|market|mart|pick|picks|item|items|sale|discount|promo|marketer|marketing|agency|clinic|tax|saju|tarot|bot)(?:$|[._\d])/i;
-const COMMERCIAL_HANDLE_COMPOUND = /(?:hotdeal|dealradar|salimdeal|72deal|itempick|cartpick|foodpick|worldpick|aishopping|shop_ing|honeytip.*pick|saju|tarot|marketer|official$)/i;
+const COMMERCIAL_HANDLE_SEGMENT = /(?:^|[._])(?:official|hotdeal|deal|deals|coupang|coupa|partners|shopping|shop|store|mall|market|mart|pick|picks|item|items|sale|discount|promo|marketer|marketing|agency|clinic|tax|saju|tarot|bot|ads|biz|business|brand|consulting|crypto|coin|stock|loan|casino|fortune|unse|affiliate|curator|curation|gonggu|groupbuy|wholesale|smartstore|followback|f4f|seuhari|banhari|matpal)(?:$|[._\d])/i;
+const COMMERCIAL_HANDLE_COMPOUND = /(?:hotdeal|dealradar|salimdeal|72deal|itempick|cartpick|foodpick|worldpick|aishopping|shop_ing|honeytip.*pick|saju|tarot|marketer|official$|gonggu|groupbuy|coupang|partners|hot_?deal|super_?deal|daily_?deal|best_?deal|smartstore|naverstore|marketing|agency|seuhari|banhari|matpal|followback)/i;
 export const isCommercialDiscoveryHandle = (username: string): boolean =>
   COMMERCIAL_HANDLE_SEGMENT.test(username) || COMMERCIAL_HANDLE_COMPOUND.test(username);
-/** Owner 2026-12-04 ("먼저 고르기"): invitations from people who write about living alone, housekeeping or shopping are
+/** Owner 2026-12-04 ("먼저 고르기"): invitations from people who write about living alone, housekeeping, electronics or shopping are
  *  checked first, since those readers buy from the deal posts. Shop and promo words stay with `EXCLUDED` and the commercial
  *  handle rules; this text only orders search hints and never admits one. */
-const BUYER_TOPIC = /자취|자취생|혼자\s*살|혼살|1인\s*가구|원룸|신혼|신혼집|살림|살림템|주부|집안일|주방템|욕실템|정리|수납|청소|빨래|장보기|쇼핑|꿀템|추천템|생활템|내돈내산|언박싱|직구|핫딜|특가|세일|할인|가성비|쟁여|생필품|직장인|간식|커피|음료|편의점|마트|다이소|올리브영|이케아|요리|레시피|밀프렙|에어프라이어|영양제|비타민|유산균|단백질|다이어트|가전|데스크\s*셋업|노트북|태블릿|아이패드|에어팟|이어폰|헤드폰|스피커|모니터|마우스|키보드|청소기|공기청정기|가습기|전기포트|커피머신|충전기|보조배터리|인테리어|홈카페|자취요리|식단/u;
+const BUYER_TOPIC = /자취|자취생|자취방|혼자\s*살|혼살|1인\s*가구|원룸|오피스텔|신혼|신혼집|신혼부부|살림|살림템|주부|집안일|주방템|욕실템|정리|수납|청소|빨래|집꾸미기|방꾸미기|육아|육아템|장보기|쇼핑|꿀템|추천템|생활템|정착템|필수템|애정템|인생템|내돈내산|언박싱|직구|핫딜|특가|세일|할인|가성비|갓성비|쟁여|생필품|구매후기|사용후기|장바구니|위시리스트|재구매|로켓배송|택배|직장인|간식|커피|음료|편의점|마트|다이소|올리브영|이케아|무신사|오늘의집|마켓컬리|컬리|코스트코|트레이더스|이마트|홈플러스|요리|레시피|밀프렙|밀키트|도시락|에어프라이어|영양제|비타민|유산균|단백질|닭가슴살|프로틴|오메가3|마그네슘|콜라겐|다이어트|스킨케어|선크림|클렌징|샴푸|트리트먼트|바디워시|화장품|침구|이불|매트리스|수건|세제|섬유유연제|휴지|화장지|물티슈|생수|텀블러|밀폐용기|프라이팬|냄비|가전|식기세척기|건조기|로봇청소기|전자레인지|음식물처리기|정수기|선풍기|제습기|히터|전기장판|전자기기|테크|데스크\s*셋업|데스크테리어|스마트폰|아이폰|갤럭시|맥북|노트북|태블릿|아이패드|애플워치|갤럭시워치|에어팟|버즈|이어폰|헤드폰|스피커|모니터|마우스|키보드|외장하드|멀티탭|케이블|스탠드|웹캠|마이크|닌텐도|스위치|청소기|공기청정기|가습기|전기포트|커피머신|원두|캡슐커피|충전기|보조배터리|인테리어|홈카페|자취요리|식단|캠핑|러닝|홈트|반려견|반려묘|강아지|고양이|집사/u;
 export const buyerTopicText = (text: string | undefined): boolean =>
   text !== undefined && BUYER_TOPIC.test(text.normalize("NFKC"));
 // Explicit calls to act: a format chain (스하리=반하리=또하리, 3종, 팔로우+리포+하트), "if you come, 반하리",
