@@ -109,6 +109,24 @@ const hasHangulVariantConflict = (titleBase: string, rowBase: string): boolean =
   return titleHangul.some(w => !isCharSubseq(w, rowCompact)) && rowHangul.some(w => !isCharSubseq(w, titleCompact));
 };
 const ELECTRONICS_ACCESSORY_CUE = /전용|호환|케이스|필름|커버|파우치|충전\s*독|거치대|보호|스트랩|밴드|받침대|리시버|수신기|마우스\s*패드|키캡|이어팁|이어패드|대체품|\bcompatible\b/iu;
+const CONDITION_FORM_ALIAS: ReadonlyMap<string, string> = new Map([
+  ["리퍼비시", "리퍼"], ["리퍼브", "리퍼"], ["refurb", "리퍼"], ["refurbished", "리퍼"],
+  ["전시상품", "전시"], ["전시품", "전시"], ["반품상품", "반품"], ["openbox", "반품"], ["used", "중고"],
+  ["벽걸이형", "벽걸이"], ["스탠드형", "스탠드"], ["매립형", "매립"], ["빌트인", "매립"],
+  ["해외직구", "직구"], ["병행수입", "병행"], ["bulk", "벌크"], ["oem", "벌크"],
+  ["본품만", "본체만"], ["단품만", "단품"],
+]);
+const ELECTRONICS_CONDITION_OR_FORM_CUE =
+  /리퍼비시|리퍼브|리퍼|전시상품|전시품|전시|중고|반품상품|반품|스크래치|b급|벌크|벽걸이형|벽걸이|스탠드형|스탠드|매립형|매립|빌트인|업소용|해외직구|병행수입|렌탈|합본|본체만|본품만|리필|(?<![a-z])(?:refurbished|refurb|openbox|used|bulk|oem)(?![a-z])/giu;
+const hasElectronicsConditionConflict = (title: string, rowName: string): boolean => {
+  const extract = (text: string) => new Set(
+    (text.normalize("NFKC").toLowerCase().match(ELECTRONICS_CONDITION_OR_FORM_CUE) ?? []).map(
+      token => CONDITION_FORM_ALIAS.get(token) ?? token,
+    ),
+  );
+  const a = extract(title), b = extract(rowName);
+  return a.size !== b.size || [...a].some(token => !b.has(token));
+};
 const VARIANT_TOKEN_ALIAS: ReadonlyMap<string, string> = new Map([
   ["white", "화이트"], ["black", "블랙"], ["silver", "실버"], ["gray", "그레이"], ["grey", "그레이"],
   ["navy", "네이비"], ["pink", "핑크"], ["blue", "블루"], ["green", "그린"], ["purple", "퍼플"],
@@ -159,6 +177,7 @@ function rankTitleMatches(rows: readonly PartnersSearchProduct[], deal: Discover
     const rowBrand = rowElectronic ? dealElectronicsBrand({ name: row.name }) : null;
     const sharedCore = (titleBrand !== null && titleBrand === rowBrand) ||
       titleNonCodeWords.some(w => rowCompact.includes(w));
+    const conditionConflict = hasElectronicsConditionConflict(title, row.name);
     const modelCodeMatch = priceMatch && titleElectronic && rowElectronic &&
       titleModelCode !== undefined && extractModelCode(row.name)?.toLowerCase() === titleModelCode &&
       titleAccessory === ELECTRONICS_ACCESSORY_CUE.test(row.name) &&
@@ -169,12 +188,12 @@ function rankTitleMatches(rows: readonly PartnersSearchProduct[], deal: Discover
     const baseMatch = priceMatch && titleWords(rowBase).size >= 2 && titleSimilarity(rowBase, titleBase) >= SAME_TITLE;
     const hitCount = priceMatch ? titleBaseWords.filter(w => rowCompact.includes(w)).length : 0;
     const compactMatch = priceMatch && titleBaseWords.length >= 3 && hitCount / titleBaseWords.length >= 0.75;
-    return { row, index, similarity, priceMatch, hangulConflict, modelCodeMatch, baseMatch, compactMatch,
+    return { row, index, similarity, priceMatch, hangulConflict, conditionConflict, modelCodeMatch, baseMatch, compactMatch,
       distance: deal.price === null ? 0 : Math.abs(row.price - deal.price),
       sameImage: Number(Boolean(sourceImage && sourceImage === thumbnail(row.imageUrl))) };
   })
-    .filter(entry => entry.modelCodeMatch || (!entry.hangulConflict && (entry.similarity >= SAME_TITLE || entry.priceMatch &&
-      (entry.similarity >= SAME_TITLE_AT_SAME_PRICE || dealExpandedTitleMatch(title, entry.row.name) || entry.baseMatch || entry.compactMatch))))
+    .filter(entry => !entry.conditionConflict && (entry.modelCodeMatch || (!entry.hangulConflict && (entry.similarity >= SAME_TITLE || entry.priceMatch &&
+      (entry.similarity >= SAME_TITLE_AT_SAME_PRICE || dealExpandedTitleMatch(title, entry.row.name) || entry.baseMatch || entry.compactMatch)))))
     .sort((a, b) => b.similarity - a.similarity || Number(b.modelCodeMatch) - Number(a.modelCodeMatch) ||
       Number(b.baseMatch) - Number(a.baseMatch) || Number(b.compactMatch) - Number(a.compactMatch) ||
       a.distance - b.distance || b.sameImage - a.sameImage || a.index - b.index)

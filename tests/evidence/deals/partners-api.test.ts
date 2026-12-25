@@ -477,6 +477,10 @@ test("partnersSearchKeyword strips unitless price/delivery parens and standalone
     ["삼성 갤럭시 버즈3 프로 2세대 SM-R630", "삼성 갤럭시 버즈3 프로 1세대 SM-R630", 189_000],
     ["로지텍 G502 무선 마우스", "로지텍 G502 유선 마우스", 79_000],
     ["샤오미 스마트 체중계 S400", "샤오미 스마트 전등 S400", 29_000],
+    ["LG 울트라기어 27인치 모니터 27GS75Q", "LG전자 27GS75Q 리퍼 QHD IPS 모니터", 249_000],
+    ["LG 울트라기어 27인치 모니터 27GS75Q", "LG전자 27GS75Q 전시상품 QHD 모니터", 249_000],
+    ["LG 울트라기어 27인치 모니터 27GS75Q", "LG전자 27GS75Q 벽걸이 QHD 모니터", 249_000],
+    ["삼성전자 990 PRO NVMe SSD MZ-V9P2T0", "삼성전자 990 PRO NVMe SSD MZ-V9P2T0 벌크", 219_000],
   ] as const) {
     const miss = world([{ ...row("9749343742", rowName), price }], id => `${id}?itemId=100`);
     expect(await partnersDealProduct(
