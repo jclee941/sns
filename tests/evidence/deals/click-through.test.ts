@@ -189,14 +189,15 @@ test("a price replacement retains the batch assignment. Wrong day, arm, slot and
     pinnedReply: linkFirstDealReply(product("25", { observedAt: dec25s2At })) })).toBe(true);
 });
 
-test("pack-ambiguous beverage copy avoids generic margin tips and directs readers to check options in the pinned reply", () => {
+test("pack-ambiguous beverage copy avoids generic margin tips and keeps pinned-reply pointer deduplicated", () => {
   const coke = product("20", { source: "goldbox", community: undefined, categoryName: "식품",
     name: "코카콜라 오리지널", salePrice: 23430, isRocket: true, isFreeShipping: false });
   const card = dealCopy([coke], batch().batchId);
   const text = dealTextCopy([coke], batch().batchId);
-  expect(card.caption).toContain("옵션마다 용량이랑 개수가 다르니까 고정댓글 링크에서 구성부터 확인해 봐.");
-  expect(text.caption).toContain("옵션마다 용량이랑 개수가 다르니까 고정댓글 링크에서 구성부터 확인해 봐.");
+  expect(card.caption).toContain("옵션마다 용량이랑 개수가 다르니까 평소 마시던 구성이랑 맞는지부터 확인해 봐.");
+  expect(text.caption).toContain("옵션마다 용량이랑 개수가 다르니까 평소 마시던 구성이랑 맞는지부터 확인해 봐.");
   for (const caption of [card.caption, text.caption]) {
+    expect(caption.match(/고정댓글/gu)).toHaveLength(1);
     expect(caption).not.toContain(",");
     expect(caption).not.toMatch(/https?:|최저가|할인율|뽐뿌|루리웹|커뮤니티/u);
   }
@@ -215,7 +216,7 @@ test("conversion-focused buying reasons ground in verified pack, delivery and ca
     const copy = dealCopy([item], batch().batchId);
     const lines = copy.caption.split("\n");
     expect(lines[0]).toStartWith("광고 · ");
-    expect(copy.caption).toContain("고정댓글");
+    expect(copy.caption.match(/고정댓글/gu)).toHaveLength(1);
     expect(copy.caption).not.toContain("옵션에 따라 가격 차이가 크니까");
     expect(copy.caption).not.toContain(",");
     expect(copy.caption).not.toMatch(/link\.coupang\.com|https?:|뽐뿌|루리웹|아카|커뮤니티|최저가|역대가|할인율|평균|절약/u);
