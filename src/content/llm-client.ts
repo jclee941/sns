@@ -27,14 +27,15 @@ export const LLM_ATTEMPT_TIMEOUT_MS = 180_000;
  *  live probe that day from the generator pod (strict JSON, a ~6k-token daily-life prompt, five calls each):
  *  gemini-ais-4-hydrogen 5/5, three in 6-7 s and two in 41-59 s; gemini-ais-4-neon 5/5 in 11-32 s; gemini-ais-4-carbon 5/5 in
  *  13-31 s. `SNS_LLM_FALLBACK_MODELS` (comma list) replaces it.
- *  2026-12-12: CPA retired unversioned `gemini-hydrogen` / `gemini-neon` aliases (`model_not_found`), so defaults use `gemini-4-*`. */
+ *  2026-12-12: CPA retired unversioned `gemini-hydrogen` / `gemini-neon` aliases (`model_not_found`), so defaults use `gemini-4-*`.
+ *  2026-12-26: After migrating to LiteLLM, fallback AI Studio aliases are served as `ais-4-*` (not `gemini-ais-4-*`). */
 export function modelChain(primary: string, env: Readonly<Record<string, string | undefined>>): readonly string[] {
   const configured = (env.SNS_LLM_FALLBACK_MODELS ?? "").split(",").map(model => model.trim()).filter(model => model !== "");
   return [...new Set([primary, ...(configured.length > 0 ? configured : DEFAULT_MODEL_CHAIN)])];
 }
 
 /** Owner 2026-11-27 "cpa에 등록된 모델들 보고 체이닝": the configured model is always sent first; only when the request moves
- *  along the chain does it read CPA's served list (once per base URL for ten minutes) and skip fallbacks CPA does not list.
+ *  along the chain does it read the gateway's served list (once per base URL for ten minutes) and skip unserved fallbacks.
  *  An unreadable list, or one listing none of the remaining fallbacks, keeps them all. */
 const SERVED_TTL_MS = 10 * 60_000;
 const served = new Map<string, { readonly at: number; readonly models: Promise<readonly string[] | null> }>();

@@ -113,6 +113,30 @@ test("a vision model_not_found 400 moves the generation immediately to CARD_VISI
   });
 });
 
+test("a vision LiteLLM Invalid model name 400 moves immediately to CARD_VISION_FALLBACK_MODEL without waiting", async () => {
+  const run = ports();
+  await withChat(model => {
+    if (model === "copy-fixture") return chat({ result: COPY });
+    if (model === "vision-fixture") {
+      return Response.json({
+        error: { message: "/chat/completions: Invalid model name passed in model=vision-fixture.", code: "400" },
+      }, { status: 400 });
+    }
+    if (model === CARD_VISION_FALLBACK_MODEL) return chat({ relevant: true, reason: "ok" });
+    throw new Error(`unexpected model: ${model}`);
+  }, async (models, lines) => {
+    const card = await generateCardNews({ ...config }, [], run);
+    expect(card.images).toHaveLength(COPY.slides.length);
+    expect(models.filter(model => model === "vision-fixture")).toHaveLength(1);
+    expect(models.filter(model => model === CARD_VISION_FALLBACK_MODEL)).toHaveLength(COPY.slides.length);
+    expect(run.timing.waits).toHaveLength(COPY.slides.length - 1);
+    expect(lines.map(line => JSON.parse(line))).toContainEqual({
+      event: "model_fallback", purpose: "card", from: "vision-fixture", to: CARD_VISION_FALLBACK_MODEL,
+      reason: "provider_unavailable", status: 400,
+    });
+  });
+});
+
 test("if both primary and fallback vision models return 400 unknown provider, background_judge fails after 2 calls without waiting", async () => {
   const run = ports();
   await withChat(model => {

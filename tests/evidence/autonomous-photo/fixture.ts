@@ -41,7 +41,7 @@ export async function world() {
     try { await store.save(draft, previous); } finally { await store.unlock(); }
   }
   const provenance = (scene = ACTIVE_INVITE_SCENES[0].id) => ({ provider: "flow" as const, model: FLOW_IMAGE_MODEL, mode: "text" as const,
-    scene, aspectRatio: "3:4" as const, imageSize: "2K" as const, generatedAt: iso(clock.now - 60_000) });
+    scene, aspectRatio: "3:4" as const, imageSize: "1K" as const, generatedAt: iso(clock.now - 60_000) });
   async function source(main = "커피 식기 전에 스하리 할 사람", at = clock.now - 60_000, scene = ACTIVE_INVITE_SCENES[0].id) {
     const media = { path: assetPath(paths.dataDir, sha256(PHOTO), "image/png"), sha256: sha256(PHOTO),
       mimeType: "image/png" as const, referenceSha256: [] };

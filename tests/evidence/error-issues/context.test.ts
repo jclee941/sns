@@ -30,6 +30,41 @@ test("the streamed maintenance proposal requires strict JSON even across multipl
     else process.env.CPA_API_KEY = previous;
   }
 });
+test("autofix prefers LLM_* over CPA_* and strips trailing slashes from the base URL", async () => {
+  const saved = {
+    LLM_API_KEY: process.env.LLM_API_KEY,
+    LLM_BASE_URL: process.env.LLM_BASE_URL,
+    CPA_API_KEY: process.env.CPA_API_KEY,
+    CPA_BASE_URL: process.env.CPA_BASE_URL,
+  };
+  const seen: { url: string; auth: string | null }[] = [];
+  const transport = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (url: unknown, init?: RequestInit) => {
+    seen.push({ url: String(url), auth: new Headers(init?.headers).get("authorization") });
+    return new Response('data: {"choices":[{"delta":{"content":"{\\"diff\\":\\"NO_DIFF\\"}"}}]}\n\ndata: [DONE]\n\n');
+  }, { preconnect: () => undefined }));
+  try {
+    const finding = publicFinding({ kind: "stale_outcome", id: "fixture", detail: "comments: stale" });
+    process.env.LLM_API_KEY = "llm-key";
+    process.env.LLM_BASE_URL = "https://llm.invalid/v1///";
+    process.env.CPA_API_KEY = "cpa-key";
+    process.env.CPA_BASE_URL = "https://cpa.invalid/v1/";
+    expect(await propose(finding, new Map(), 1)).toBe("NO_DIFF");
+
+    delete process.env.LLM_API_KEY;
+    delete process.env.LLM_BASE_URL;
+    expect(await propose(finding, new Map(), 1)).toBe("NO_DIFF");
+    expect(seen).toEqual([
+      { url: "https://llm.invalid/v1/chat/completions", auth: "Bearer llm-key" },
+      { url: "https://cpa.invalid/v1/chat/completions", auth: "Bearer cpa-key" },
+    ]);
+  } finally {
+    transport.mockRestore();
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
 async function fixture() {
   const root = await createTempDir("sns-autofix-context-"); roots.push(root);
   const put = async (path: string, text: string) => {

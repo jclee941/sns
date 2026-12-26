@@ -4,8 +4,8 @@ export const DEFAULT_LLM_BASE_URL = (process.env["SNS_DEFAULT_LLM_BASE_URL"] || 
 export const publicBaseUrl = (): string =>
   (process.env["SNS_PUBLIC_BASE_URL"] || "https://sns.example.invalid").replace(/\/+$/u, "");
 
-/** CLIProxyAPI HTTP 400 text indicating a retired alias or routing gap (never use the `g` flag). */
-export const MODEL_UNAVAILABLE_MESSAGE = /unknown provider|model_not_found/iu;
+/** LiteLLM gateway / legacy CLIProxyAPI HTTP 400 text indicating a retired alias or routing gap (never use the `g` flag). */
+export const MODEL_UNAVAILABLE_MESSAGE = /unknown provider|model_not_found|invalid model name/iu;
 
 export const modelUnavailable400 = (status: number | null, message: string): boolean =>
   status === 400 && MODEL_UNAVAILABLE_MESSAGE.test(message);
@@ -13,7 +13,7 @@ export const modelUnavailable400 = (status: number | null, message: string): boo
 export const providerRouteUnavailable = (status: number | null, message: string): boolean =>
   status !== null && ([408, 425, 429].includes(status) || status >= 500 || modelUnavailable400(status, message));
 
-/** The model ids CPA currently serves (`GET /models`), or null when the list cannot be read. */
+/** The model ids the LiteLLM gateway currently serves (`GET /models`), or null when the list cannot be read. */
 export async function servedModels(baseUrl: string, apiKey: string,
   fetcher: (url: string, init: RequestInit) => Promise<Response> = fetch): Promise<string[] | null> {
   try {

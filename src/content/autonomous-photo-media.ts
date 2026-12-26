@@ -2,7 +2,7 @@ import { chmod, mkdir, readFile } from "node:fs/promises";
 import { writeFileAtomic } from "../config/atomic-file";
 import { dirname, join } from "node:path";
 import { FLOW_IMAGE_MODEL } from "../config/models";
-import type { ScenePhoto } from "../integrations/image-gen";
+import { FLOW_IMAGE_SIZE, type ScenePhoto } from "../integrations/image-gen";
 import { assetPath } from "../review/review-generate";
 import { isRecord as object } from "../config/record";
 import { INVITE_SCENES } from "./invitation-photo";
@@ -15,7 +15,7 @@ export function validFlow(value: unknown): value is ScenePhoto["provenance"] {
   return object(value) && value["provider"] === "flow" && value["model"] === FLOW_IMAGE_MODEL &&
     (value["mode"] === "text" || value["mode"] === "references" &&
       typeof value["referenceSha256"] === "string" && /^[0-9a-f]{64}$/.test(value["referenceSha256"])) &&
-    value["aspectRatio"] === "3:4" && value["imageSize"] === "2K" &&
+    value["aspectRatio"] === "3:4" && value["imageSize"] === FLOW_IMAGE_SIZE &&
     typeof value["scene"] === "string" && INVITE_SCENES.some(scene => scene.id === value["scene"]) &&
     typeof value["generatedAt"] === "string" && Number.isFinite(Date.parse(value["generatedAt"])) &&
     ["mediaId", "projectId"].every(key => value[key] === undefined ||

@@ -14,8 +14,8 @@ import { readRepoFile } from "../shared/source-scan";
 
 // Append-only frozen historical/readable lists: append new IDs on bumps, never remove retired entries.
 const FROZEN_READABLE_NANO_BANANA = ["gemini-nano-banana-2.1"] as const;
-const FROZEN_READABLE_FLOW = ["flow-nano-banana-2", "flow-nano-banana-pro"] as const;
-const MODEL_ID_TOKEN = /(?<![A-Za-z0-9_.-])(?:gemini|gpt|flow|claude|grok|exaone|k-exaone|imagen|veo)[-_][a-z0-9*][A-Za-z0-9._:*-]*/gu;
+const FROZEN_READABLE_FLOW = ["flow-nano-banana-2", "flow-nano-banana-pro", "flow-nano-banana-3"] as const;
+const MODEL_ID_TOKEN = /(?<![A-Za-z0-9_.-])(?:gemini|ais|gpt|flow|claude|grok|exaone|k-exaone|imagen|veo)[-_][a-z0-9*][A-Za-z0-9._:*-]*/gu;
 const MODELS_LINE_HEADING = "- **Models (no flash, no Claude, no sol):**";
 const MAX_ROOT_AGENTS_CHARS = 20_000;
 
@@ -188,11 +188,17 @@ test("I6: stored drafts for every READABLE image id remain readable while curren
   for (const id of FROZEN_READABLE_FLOW) {
     const draft = makeCardDraft({
       provider: "flow", model: id, mode: "text", scene: "card-news:desk-cables",
-      aspectRatio: "3:4", imageSize: "2K", generatedAt: createdAt,
+      aspectRatio: "3:4", imageSize: id === models.FLOW_IMAGE_MODEL ? "1K" : "2K", generatedAt: createdAt,
     });
     expect(normalDraft(draft)).toBe(true);
     expect(currentPhotoGeneration(draft)).toBe(id === models.FLOW_IMAGE_MODEL);
   }
+  const legacySizeOnCurrentFlow = makeCardDraft({
+    provider: "flow", model: models.FLOW_IMAGE_MODEL, mode: "text", scene: "card-news:desk-cables",
+    aspectRatio: "3:4", imageSize: "2K", generatedAt: createdAt,
+  });
+  expect(normalDraft(legacySizeOnCurrentFlow)).toBe(true);
+  expect(currentPhotoGeneration(legacySizeOnCurrentFlow)).toBe(false);
 });
 
 test("I7: root AGENTS.md Models line stays synced with registry exports and under pr-review char budget", () => {
@@ -219,12 +225,13 @@ test("provider-unavailable classification agrees across served-models, writer, a
   expect(servedModelsModule.MODEL_UNAVAILABLE_MESSAGE.flags).not.toContain("g");
 
   const statuses: (number | null)[] = [null, 200, 400, 401, 403, 404, 408, 425, 429, 499, 500, 503];
-  const messages = ["", "bad request", "model_not_found", "unknown provider for model x", "UNKNOWN PROVIDER", "Model_Not_Found"];
+  const messages = ["", "bad request", "model_not_found", "unknown provider for model x", "UNKNOWN PROVIDER", "Model_Not_Found",
+    "/chat/completions: Invalid model name passed in model=x", "INVALID MODEL NAME"];
 
   for (const status of statuses) {
     for (const message of messages) {
       const error = new Error(message);
-      const expected400 = status === 400 && /unknown provider|model_not_found/iu.test(message);
+      const expected400 = status === 400 && /unknown provider|model_not_found|invalid model name/iu.test(message);
       const expectedRoute = status !== null && ([408, 425, 429].includes(status) || status >= 500 || expected400);
       expect(servedModelsModule.modelUnavailable400(status, message)).toBe(expected400);
       expect(cardNews.modelUnavailable(status, error)).toBe(expected400);

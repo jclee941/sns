@@ -25,7 +25,7 @@
    - **R2 V2 상태 동기화**: `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_PREFIX`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`
    - **상류 프록시(SOCKS5/HTTP)**: `SNS_UPSTREAM_PROXY_HOST`, `SNS_UPSTREAM_PROXY_SOCKS_PORT`, `SNS_UPSTREAM_PROXY_HTTP_PORT`, `SNS_UPSTREAM_PROXY_USER`, `SNS_UPSTREAM_PROXY_PASS`
    - **외부 연동 키**: `COUPANG_PARTNERS_ACCESS_KEY`, `COUPANG_PARTNERS_SECRET_KEY`, `DATA_GO_KR_SERVICE_KEY`, `SNS_DEAL_CHANNEL_ID`
-   - **공개/런타임 설정**: `SNS_PUBLIC_BASE_URL`, `SNS_DEFAULT_LLM_BASE_URL`, `SNS_NO_PROXY_EXTRA`
+   - **공개/런타임 설정**: `SNS_PUBLIC_BASE_URL`, `SNS_DEFAULT_LLM_BASE_URL` (예: `https://llm.example.invalid/v1`, LiteLLM 게이트웨이), `SNS_NO_PROXY_EXTRA` (게이트웨이 호스트명을 쉼표로 나열해 주거용 프록시 우회)
 3. 배포 및 재기동:
    ```bash
    (cd cloudflare && bunx wrangler deploy --config wrangler.local.jsonc)

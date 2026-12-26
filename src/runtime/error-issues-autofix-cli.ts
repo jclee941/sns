@@ -67,9 +67,9 @@ const AUTOFIX_SCHEMA = chatSchema("error_issue_autofix", fields({
   diff: text({ description: "관측된 오류를 고치는 통합 깃 변경문 또는 고칠 근거가 없을 때 NO_DIFF", maxLength: MAX_DIFF_LENGTH }),
 }));
 export async function propose(finding: PublicFinding, files: Map<string, string>, issue: number): Promise<string> {
-  const key = process.env["CPA_API_KEY"];
+  const key = process.env["LLM_API_KEY"] || process.env["CPA_API_KEY"];
   if (!key) code("model_key_missing");
-  const base = process.env["CPA_BASE_URL"] || DEFAULT_LLM_BASE_URL;
+  const base = (process.env["LLM_BASE_URL"] || process.env["CPA_BASE_URL"] || DEFAULT_LLM_BASE_URL).replace(/\/+$/u, "");
   const rules = ["AGENTS.md", "src/AGENTS.md", "tests/evidence/AGENTS.md",
     ...new Set([...files.keys()].map(path => `${dirname(path)}/AGENTS.md`))];
   const instructions: string[] = [];

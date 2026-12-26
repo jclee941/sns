@@ -14,11 +14,12 @@ const TRANSPILER_OPTIONS = {
 const tsTranspiler = new Bun.Transpiler({ loader: "ts", ...TRANSPILER_OPTIONS });
 const jsTranspiler = new Bun.Transpiler({ loader: "js", ...TRANSPILER_OPTIONS });
 
-const R1_MODEL_ID = /(?<![A-Za-z0-9_.-])(?:gemini|gpt|flow|claude|grok|exaone|k-exaone|imagen|veo)[-_][a-z0-9*][A-Za-z0-9._:*-]*/gu;
+const R1_MODEL_ID = /(?<![A-Za-z0-9_.-])(?:gemini|ais|gpt|flow|claude|grok|exaone|k-exaone|imagen|veo)[-_][a-z0-9*][A-Za-z0-9._:*-]*/gu;
 const R2_ENV_LITERAL_DEFAULT = /(?:SNS_[A-Z0-9_]*MODEL[A-Z0-9_]*|REVIEW_MODEL)\b["'\]]*\s*(?:\|\||\?\?)\s*(["'`])(?!\1)/gu;
 const R3_PINNED_ENV = /^\s*-?\s*(?:ENV\s+|export\s+|Environment=)?["']?(?:SNS_[A-Z0-9_]*MODEL[A-Z0-9_]*|REVIEW_MODEL)\s*[:=\s]\s*[^\s#]/gmu;
-const R4_BASE_URL = /cliproxy\.[a-z0-9.-]+/gu;
+const R4_BASE_URL = /(?<![A-Za-z0-9-])(?:cliproxy|gateway)\.[a-z0-9.-]+/gu;
 const R5_MODEL_NOT_FOUND = /model_not_found|unknown provider/gu;
+const R5_INVALID_MODEL_NAME = /invalid model name/giu;
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 const CURRENT_IDS_PATTERN = new RegExp(
@@ -69,7 +70,8 @@ function collectMatches(text: string, pattern: RegExp): string[] {
 }
 
 test("Scope A positive controls: every rule matches synthetic violations and transpiler drops types/comments and fails on invalid syntax", () => {
-  expect(collectMatches('const m = "gemini-0-synthetic"; const img = "gpt-image-1";', R1_MODEL_ID)).toEqual(["gemini-0-synthetic", "gpt-image-1"]);
+  expect(collectMatches('const m = "gemini-0-synthetic"; const a = "ais-4-synthetic"; const img = "gpt-image-1";', R1_MODEL_ID))
+    .toEqual(["gemini-0-synthetic", "ais-4-synthetic", "gpt-image-1"]);
   expect(collectMatches('env.SNS_POST_LLM_MODEL || "synthetic"; env["REVIEW_MODEL"] ?? `x`; env.SNS_LLM_MODEL ?? ""', R2_ENV_LITERAL_DEFAULT))
     .toEqual(['SNS_POST_LLM_MODEL || "', 'REVIEW_MODEL"] ?? `']);
   expect(collectMatches([
@@ -79,9 +81,14 @@ test("Scope A positive controls: every rule matches synthetic violations and tra
     'Environment="SNS_POST_LLM_MODEL=synthetic"',
     "# REVIEW_MODEL: commented",
   ].join("\n"), R3_PINNED_ENV)).toHaveLength(4);
-  expect(collectMatches('const url = "https://cliproxy.example/v1";', R4_BASE_URL)).toEqual(["cliproxy.example"]);
+  expect(collectMatches('const url = "https://cliproxy.example/v1"; const gw = "https://gateway.example/v1";', R4_BASE_URL))
+    .toEqual(["cliproxy.example", "gateway.example"]);
+  expect(collectMatches('const coupang = "https://api-gateway.coupang.com";', R4_BASE_URL)).toEqual([]);
   expect(collectMatches('if (/unknown provider|model_not_found/iu.test(msg)) {}', R5_MODEL_NOT_FOUND))
     .toEqual(["unknown provider", "model_not_found"]);
+  expect(collectMatches('const codes = new Set(["MODEL_NOT_FOUND"]);', R5_MODEL_NOT_FOUND)).toEqual([]);
+  expect(collectMatches('if (/Invalid model name/iu.test(msg)) {}', R5_INVALID_MODEL_NAME))
+    .toEqual(["Invalid model name"]);
 
   // Transpiler strips type-only literals and comments while preserving runtime literals.
   const stripped = tsTranspiler.transformSync(
@@ -140,7 +147,7 @@ test("Scope A: no un-allowlisted model literals, env defaults, pins, base URLs, 
       if (m4.length) r4Hits.push(`${path}: ${m4.join(", ")}`);
     }
     if (!ALLOWLIST_R5.has(path)) {
-      const m5 = collectMatches(text, R5_MODEL_NOT_FOUND);
+      const m5 = [...collectMatches(text, R5_MODEL_NOT_FOUND), ...collectMatches(text, R5_INVALID_MODEL_NAME)];
       if (m5.length) r5Hits.push(`${path}: ${m5.join(", ")}`);
     }
   }
