@@ -49,6 +49,12 @@ test("posts and cards fall back to the chain head when their primary becomes una
   expect(await complete([{ role: "user", content: "x" }], { schema, purpose: "card", signal: new AbortController().signal,
     environment: { ...environment, SNS_CARD_LLM_MODEL: CARD_MODEL }, fetch: card.fetch })).toEqual({ text: "됐다" });
   expect(card.models).toEqual([CARD_MODEL, DEFAULT_MODEL_CHAIN[0]]);
+  const invalidName = () => Promise.resolve(Response.json({
+    error: { message: `/chat/completions: Invalid model name passed in model=${PRIMARY_MODEL}. Call \`/v1/models\` to view available models for your key.`, code: "400" },
+  }, { status: 400 }));
+  const litellm = recording([invalidName, answer]);
+  expect(await complete([{ role: "user", content: "x" }], { schema, purpose: "post", environment, fetch: litellm.fetch })).toEqual({ text: "됐다" });
+  expect(litellm.models).toEqual([PRIMARY_MODEL, DEFAULT_MODEL_CHAIN[0]]);
 });
 
 test("every model moves along the chain instead of retrying itself, past a cooled-down hydrogen", async () => {

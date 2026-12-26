@@ -43,6 +43,8 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
           CPA_API_KEY: ${{ secrets.CPA_API_KEY }}
           CPA_BASE_URL: ${{ secrets.CPA_BASE_URL }}
         run: bun scripts/ci/pr-review.mjs

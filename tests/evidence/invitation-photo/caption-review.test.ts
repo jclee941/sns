@@ -34,7 +34,7 @@ test("synthetic generated photo invitation keeps exact caption and image through
       renderedScene = selected.id;
       return { status: "ok", value: { bytes, mime: "image/png", outputSha256: hash,
         provenance: { provider: "flow", model: FLOW_IMAGE_MODEL, mode: "text", scene: selected.id,
-          aspectRatio: "3:4", imageSize: "2K", generatedAt: at } } };
+          aspectRatio: "3:4", imageSize: "1K", generatedAt: at } } };
     },
     caption: async input => { captionScene = input.scene.id; return { main: "스하리 해주면 반하리 갈게", topicTag: "" }; },
     transport: { timeoutMs: 1000, fetch: async (url, init) => {

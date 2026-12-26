@@ -5,7 +5,7 @@
  * and runtime workers can load it directly without pulling in environment/state modules.
  *
  * Policy ("no flash, no Claude, no sol"):
- * - Editing a `MODEL_IDS` entry moves every role pointing to that alias together (intended for CPA alias retirements).
+ * - Editing a `MODEL_IDS` entry moves every role pointing to that alias together (intended for LiteLLM gateway alias retirements).
  * - To move a single role independently, repoint that role's constant to its own `MODEL_IDS` key rather than mutating
  *   a shared key.
  * - Node overrides (`SNS_*_MODEL`, `SNS_*_IMAGE_MODEL`) in `/state/*.env` shadow these defaults; update or remove pinned
@@ -14,10 +14,10 @@
 export const MODEL_IDS = {
   hydrogen: "gemini-4-hydrogen",
   neon: "gemini-4-neon",
-  aisHydrogen: "gemini-ais-4-hydrogen",
-  aisNeon: "gemini-ais-4-neon",
+  aisHydrogen: "ais-4-hydrogen",
+  aisNeon: "ais-4-neon",
   nanoBanana: "gemini-nano-banana-2.1",
-  flow: "flow-nano-banana-2",
+  flow: "flow-nano-banana-3",
 } as const;
 
 export const DEFAULT_COMMENT_MODEL = MODEL_IDS.hydrogen;
@@ -39,7 +39,7 @@ export const GPT_IMAGE_MODEL_PATTERN = /^gpt-image-[a-z0-9][a-z0-9.-]{0,95}$/u;
 
 /** Append-only readable image receipt IDs: never derive from `MODEL_IDS` or remove retired entries while stored drafts exist. */
 export const READABLE_NANO_BANANA_IMAGE_MODELS = ["gemini-nano-banana-2.1"] as const;
-export const READABLE_FLOW_IMAGE_MODELS = ["flow-nano-banana-2", "flow-nano-banana-pro"] as const;
+export const READABLE_FLOW_IMAGE_MODELS = ["flow-nano-banana-2", "flow-nano-banana-pro", "flow-nano-banana-3"] as const;
 
 export type ReadableNanoBananaImageModel = (typeof READABLE_NANO_BANANA_IMAGE_MODELS)[number];
 export type ReadableFlowImageModel = (typeof READABLE_FLOW_IMAGE_MODELS)[number];

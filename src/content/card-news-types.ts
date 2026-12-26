@@ -126,7 +126,7 @@ export interface CardConfig {
 
 /**
  * Copy and judge chats get one more request inside the generation deadline after a failure a later request can clear:
- * a dropped connection, 408/425/429/5xx, or CLIProxyAPI's intermittent `unknown provider` routing gap.
+ * a dropped connection, 408/425/429/5xx, or a gateway routing/model-alias gap (`unknown provider`, `model_not_found`, `Invalid model name`).
  */
 export const CARD_CHAT_ATTEMPTS = 2, CARD_CHAT_RETRY_MS = 15_000;
 export const CARD_VISION_RATE_LIMIT_WAIT_MS = 60_000, CARD_VISION_RATE_LIMIT_ATTEMPTS = 4;

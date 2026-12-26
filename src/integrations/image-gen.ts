@@ -6,6 +6,8 @@ import { readBoundedBytes } from "./http-utils";
 export { NANO_BANANA_IMAGE_MODEL } from "../config/models";
 
 const MODEL = FLOW_IMAGE_MODEL;
+export const FLOW_IMAGE_SIZE = "1K" as const;
+export type ReadableFlowImageSize = "1K" | "2K";
 const DEFAULT_TIMEOUT_MS = 300_000;
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 const MAX_RESPONSE_CHARS = Math.ceil((MAX_IMAGE_BYTES * 4) / 3) + 65_536;
@@ -95,7 +97,7 @@ export interface PhotoProvenance {
   readonly mode: "references";
   readonly scene: PhotoScene;
   readonly aspectRatio: "3:4";
-  readonly imageSize: "2K";
+  readonly imageSize: typeof FLOW_IMAGE_SIZE;
   readonly generatedAt: string;
   readonly mediaId?: string;
   readonly projectId?: string;
@@ -462,7 +464,7 @@ export async function renderPhoto(prepared: PreparedPhoto, service: PhotoService
       { text: `${SCENE_PROMPTS[scene]} ${PHOTO_REALISM}` },
       { inlineData: { mimeType: reference.mime, data: Buffer.from(reference.bytes).toString("base64") } },
     ] }],
-    generationConfig: { candidateCount: 1, imageConfig: { aspectRatio: "3:4", imageSize: "2K" }, flow: { mode: "references" } },
+    generationConfig: { candidateCount: 1, imageConfig: { aspectRatio: "3:4", imageSize: FLOW_IMAGE_SIZE }, flow: { mode: "references" } },
   });
   const rendered = await requestImage(prepared.endpoint, body, service);
   if (rendered.status === "failed") return rendered;
@@ -473,7 +475,7 @@ export async function renderPhoto(prepared: PreparedPhoto, service: PhotoService
     value: {
       bytes, mime, outputSha256, referenceSha256: reference.sha256,
       provenance: {
-        provider: "flow", model: MODEL, mode: "references", scene, aspectRatio: "3:4", imageSize: "2K",
+        provider: "flow", model: MODEL, mode: "references", scene, aspectRatio: "3:4", imageSize: FLOW_IMAGE_SIZE,
         generatedAt: service.now().toISOString(), ...flowIds(flow),
       },
     },
@@ -486,14 +488,15 @@ export interface ScenePhoto {
   readonly outputSha256: string;
   readonly provenance: {
     readonly provider: "flow"; readonly model: typeof MODEL; readonly scene: string;
-    readonly aspectRatio: "3:4"; readonly imageSize: "2K"; readonly generatedAt: string;
+    readonly aspectRatio: "3:4"; readonly imageSize: typeof FLOW_IMAGE_SIZE; readonly generatedAt: string;
     readonly mediaId?: string; readonly projectId?: string;
   } & ({ readonly mode: "text" } | { readonly mode: "references"; readonly referenceSha256: string });
 }
 
-/** Persisted Flow history retains its original model; renderers still return only the current model. */
-export type StoredPhotoProvenance = (Omit<PhotoProvenance, "model"> | Omit<ScenePhoto["provenance"], "model">) & {
+/** Persisted Flow history retains its original model and imageSize; renderers still return only the current contract. */
+export type StoredPhotoProvenance = (Omit<PhotoProvenance, "model" | "imageSize"> | Omit<ScenePhoto["provenance"], "model" | "imageSize">) & {
   readonly model: ReadableFlowImageModel;
+  readonly imageSize: ReadableFlowImageSize;
 };
 
 /** A scene bound to a verified reference; never falls back to text generation. */
@@ -511,7 +514,7 @@ export async function renderReferenceSceneImage(input: {
       { text: `${input.prompt} ${PHOTO_REALISM}` },
       { inlineData: { mimeType: reference.mime, data: Buffer.from(reference.bytes).toString("base64") } },
     ] }],
-    generationConfig: { candidateCount: 1, imageConfig: { aspectRatio: "3:4", imageSize: "2K" }, flow: { mode: "references" } },
+    generationConfig: { candidateCount: 1, imageConfig: { aspectRatio: "3:4", imageSize: FLOW_IMAGE_SIZE }, flow: { mode: "references" } },
   });
   const rendered = await requestImage(endpoint, body, service);
   if (rendered.status === "failed") return rendered;
@@ -519,7 +522,7 @@ export async function renderReferenceSceneImage(input: {
   if (outputSha256 === reference.sha256) return failed("provider", "identical_to_reference");
   return { status: "ok", value: { bytes, mime, outputSha256, provenance: {
     provider: "flow", model: MODEL, mode: "references", scene: input.scene, referenceSha256: reference.sha256,
-    aspectRatio: "3:4", imageSize: "2K", generatedAt: service.now().toISOString(), ...flowIds(flow),
+    aspectRatio: "3:4", imageSize: FLOW_IMAGE_SIZE, generatedAt: service.now().toISOString(), ...flowIds(flow),
   } } };
 }
 
@@ -530,7 +533,7 @@ export async function renderSceneImage(input: { readonly scene: string; readonly
   if (endpoint === null) return failed("config", "invalid_endpoint");
   const body = JSON.stringify({
     contents: [{ role: "user", parts: [{ text: `${input.prompt} ${input.realism ?? PHOTO_REALISM}`.trim() }] }],
-    generationConfig: { candidateCount: 1, imageConfig: { aspectRatio: "3:4", imageSize: "2K" } },
+    generationConfig: { candidateCount: 1, imageConfig: { aspectRatio: "3:4", imageSize: FLOW_IMAGE_SIZE } },
   });
   const rendered = await requestImage(endpoint, body, service);
   if (rendered.status === "failed") return rendered;
@@ -540,7 +543,7 @@ export async function renderSceneImage(input: { readonly scene: string; readonly
     value: {
       bytes, mime, outputSha256,
       provenance: {
-        provider: "flow", model: MODEL, mode: "text", scene: input.scene, aspectRatio: "3:4", imageSize: "2K",
+        provider: "flow", model: MODEL, mode: "text", scene: input.scene, aspectRatio: "3:4", imageSize: FLOW_IMAGE_SIZE,
         generatedAt: service.now().toISOString(), ...flowIds(flow),
       },
     },

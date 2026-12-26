@@ -157,7 +157,7 @@ test("CPA provenance rejects malformed models, scene and dimensions while legacy
     expect(normalDraft({ ...world.draft, imageProvenance: { ...world.draft.imageProvenance, ...change } })).toBe(false);
   for (const model of READABLE_FLOW_IMAGE_MODELS) {
     const legacy = { ...world.draft, imageProvenance: { provider: "flow" as const, model, mode: "text" as const,
-      scene: "historical-card", imageSize: "2K" as const, aspectRatio: "3:4" as const, generatedAt: base.now().toISOString() } };
+      scene: "historical-card", imageSize: (model === FLOW_IMAGE_MODEL ? "1K" : "2K") as "1K" | "2K", aspectRatio: "3:4" as const, generatedAt: base.now().toISOString() } };
     expect(normalDraft(legacy)).toBe(true);
     expect(currentPhotoGeneration(legacy)).toBe(model === FLOW_IMAGE_MODEL);
   }
@@ -175,6 +175,7 @@ test("explicit Flow keeps its request path and provenance", async () => {
       expect(body.contents[0].parts[0].text).toStartWith(input.prompt);
       expect(body.contents[0].parts[0].text).not.toContain("phone photograph");
       expect(body.model).toBeUndefined();
+      expect(body.generationConfig.imageConfig).toEqual({ aspectRatio: "3:4", imageSize: "1K" });
       return Response.json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png",
         data: Buffer.from(syntheticBackground(0)).toString("base64") } }] }, flow: { mediaId: "media-1", projectId: "project-1" } }] });
     },
@@ -182,7 +183,7 @@ test("explicit Flow keeps its request path and provenance", async () => {
   expect(calls).toBe(1);
   if (result.status !== "ok") throw new Error(JSON.stringify(result));
   expect(result.value.provenance).toEqual({ provider: "flow", model: FLOW_CARD_IMAGE_MODEL, mode: "text", scene: input.scene,
-    aspectRatio: "3:4", imageSize: "2K", generatedAt: base.now().toISOString(), mediaId: "media-1", projectId: "project-1" });
+    aspectRatio: "3:4", imageSize: "1K", generatedAt: base.now().toISOString(), mediaId: "media-1", projectId: "project-1" });
   expect(result.value.bytes).toEqual(syntheticBackground(0));
 });
 test("a Flow failure is returned as is, never retried through GPT", async () => {

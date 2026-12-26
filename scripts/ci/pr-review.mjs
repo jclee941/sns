@@ -108,10 +108,32 @@ function userMessage(diff) {
   ].join("\n\n");
 }
 
+export function llmApiKey(targetEnv = env) {
+  return targetEnv.LLM_API_KEY || targetEnv.CPA_API_KEY || "";
+}
+
+export function llmBaseUrl(targetEnv = env) {
+  return (targetEnv.LLM_BASE_URL || targetEnv.CPA_BASE_URL || "").replace(/\/+$/u, "");
+}
+
+export async function readSseContent(body) {
+  const decoder = new TextDecoder();
+  let pending = "", content = "";
+  for await (const chunk of body) {
+    const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n");
+    pending = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith("data: ") || line.trim() === "data: [DONE]") continue;
+      content += JSON.parse(line.slice(6))?.choices?.[0]?.delta?.content ?? "";
+    }
+  }
+  return content.trim();
+}
+
 async function callModel(base, messages, model) {
   const response = await fetch(`${base}/chat/completions`, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${env.CPA_API_KEY}` },
+    headers: { "content-type": "application/json", authorization: `Bearer ${llmApiKey()}` },
     // Streamed: a long non-streamed answer timed out in CI while the same request streams in about 20 s.
     body: JSON.stringify({ model, messages, stream: true }),
     signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -121,18 +143,9 @@ async function callModel(base, messages, model) {
     error.status = response.status;
     throw error;
   }
-  const decoder = new TextDecoder();
-  let pending = "", content = "";
-  for await (const chunk of response.body) {
-    const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n");
-    pending = lines.pop();
-    for (const line of lines) {
-      if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
-      content += JSON.parse(line.slice(6))?.choices?.[0]?.delta?.content ?? "";
-    }
-  }
-  if (!content.trim()) throw new Error("empty model response");
-  return content.trim();
+  const content = await readSseContent(response.body);
+  if (!content) throw new Error("empty model response");
+  return content;
 }
 
 function isPlaceholderBase(url) {
@@ -145,13 +158,13 @@ function isPlaceholderBase(url) {
 }
 
 async function review(messages, model, fallbackBase) {
-  const primary = env.CPA_BASE_URL || fallbackBase;
+  const primary = llmBaseUrl() || fallbackBase;
   try {
     return await callModel(primary, messages, model);
   } catch (error) {
     const retryable = error.status === undefined || error.status >= 500;
     if (!retryable || primary === fallbackBase || isPlaceholderBase(fallbackBase)) throw error;
-    console.error(`primary CPA call failed (${error.status ?? error.name}); retrying via fallback`);
+    console.error(`primary LLM gateway call failed (${error.status ?? error.name}); retrying via fallback`);
     return await callModel(fallbackBase, messages, model);
   }
 }
@@ -213,9 +226,9 @@ async function main() {
     const model = await reviewModel(env);
     header = formatHeader(model);
     const { DEFAULT_LLM_BASE_URL } = await import("../../src/config/served-models.ts");
-    const effectiveBase = env.CPA_BASE_URL || DEFAULT_LLM_BASE_URL;
-    if (!dryRun && (!env.CPA_API_KEY || isPlaceholderBase(effectiveBase))) {
-      console.error("AI review skipped: CPA_API_KEY or CPA_BASE_URL is not configured");
+    const effectiveBase = llmBaseUrl() || DEFAULT_LLM_BASE_URL;
+    if (!dryRun && (!llmApiKey() || isPlaceholderBase(effectiveBase))) {
+      console.error("AI review skipped: LLM/CPA API key or base URL is not configured");
       return 0;
     }
     const diff = buildDiff();

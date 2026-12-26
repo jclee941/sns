@@ -47,6 +47,7 @@ describe("Eunji reference-bound scene generation", () => {
     const imagePart: unknown = content["parts"][1], generation = body["generationConfig"];
     if (!object(imagePart) || !object(generation) || !object(generation["flow"])) throw new TypeError("Missing reference request");
     expect(imagePart["inlineData"]).toEqual({ mimeType: "image/jpeg", data: Buffer.from(reference).toString("base64") });
+    expect(generation["imageConfig"]).toEqual({ aspectRatio: "3:4", imageSize: "1K" });
     expect(generation["flow"]["mode"]).toBe("references");
     expect(result.value.provenance).toMatchObject({ mode: "references", scene: scene.id, referenceSha256: hash,
       mediaId: "media_1", projectId: "project_1" });
@@ -85,9 +86,11 @@ describe("Eunji reference-bound scene generation", () => {
     expect(b.calls).toHaveLength(1);
   });
 
-  test("historical text provenance remains valid", () => {
+  test("active Flow provenance requires 1K imageSize", () => {
     expect(validFlow({ provider: "flow", model: FLOW_IMAGE_MODEL, mode: "text", scene: "desk",
-      aspectRatio: "3:4", imageSize: "2K", generatedAt: "2026-01-01T00:00:00Z" })).toBe(true);
+      aspectRatio: "3:4", imageSize: "1K", generatedAt: "2026-01-01T00:00:00Z" })).toBe(true);
+    expect(validFlow({ provider: "flow", model: FLOW_IMAGE_MODEL, mode: "text", scene: "desk",
+      aspectRatio: "3:4", imageSize: "2K", generatedAt: "2026-01-01T00:00:00Z" })).toBe(false);
   });
 
   test("new automatic media retains the reference hash from actual renderer provenance", async () => {

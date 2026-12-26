@@ -1,9 +1,9 @@
 import { isRecord as object } from "../config/record";
 import { DEFAULT_LLM_BASE_URL } from "../config/served-models";
 import { FLOW_IMAGE_MODEL, GPT_IMAGE_MODEL_PATTERN, type ReadableFlowImageModel, type ReadableNanoBananaImageModel } from "../config/models";
-import { NANO_BANANA_IMAGE_MODEL, renderNanoBananaImage, decodePhotoImage, inspectPhotoImage, photoDiagnosticText,
+import { FLOW_IMAGE_SIZE, NANO_BANANA_IMAGE_MODEL, renderNanoBananaImage, decodePhotoImage, inspectPhotoImage, photoDiagnosticText,
   photoHttpFailure, photoProviderFailure, postImageRequest, renderSceneImage, sha256Hex } from "../integrations/image-gen";
-import type { ImageMime, PhotoFailure, PhotoFailureReason, PhotoOutcome, PhotoRequestInit, PhotoService } from "../integrations/image-gen";
+import type { ImageMime, PhotoFailure, PhotoFailureReason, PhotoOutcome, PhotoRequestInit, PhotoService, ReadableFlowImageSize } from "../integrations/image-gen";
 import { publicArticlePorts, safeArticleUrl } from "./card-news-article";
 import type { ArticlePorts } from "./card-news-article";
 
@@ -25,7 +25,7 @@ export interface FlowCardImageProvenance {
   readonly mode: "text";
   readonly scene: string;
   readonly aspectRatio: "3:4";
-  readonly imageSize: "2K";
+  readonly imageSize: typeof FLOW_IMAGE_SIZE;
   readonly generatedAt: string;
   readonly mediaId?: string;
   readonly projectId?: string;
@@ -45,7 +45,7 @@ export type CardImageProvenance = NanoBananaCardImageProvenance | GptCardImagePr
 export type StoredCardImageProvenance =
   | (Omit<NanoBananaCardImageProvenance, "model"> & { readonly model: ReadableNanoBananaImageModel })
   | GptCardImageProvenance
-  | (Omit<FlowCardImageProvenance, "model"> & { readonly model: ReadableFlowImageModel });
+  | (Omit<FlowCardImageProvenance, "model" | "imageSize"> & { readonly model: ReadableFlowImageModel; readonly imageSize: ReadableFlowImageSize });
 export interface GptCardImageProvenance {
   readonly provider: "cpa" | "openai";
   readonly model: string;
@@ -102,7 +102,7 @@ export async function renderCardImage(input: { readonly scene: string; readonly 
     if (flow.status === "failed") return flow;
     const { bytes, mime, outputSha256, provenance } = flow.value;
     return { status: "ok", value: { bytes, mime, outputSha256, provenance: {
-      provider: "flow", model: provenance.model, mode: "text", scene: provenance.scene, aspectRatio: "3:4", imageSize: "2K",
+      provider: "flow", model: provenance.model, mode: "text", scene: provenance.scene, aspectRatio: "3:4", imageSize: provenance.imageSize,
       generatedAt: provenance.generatedAt, ...(provenance.mediaId === undefined ? {} : { mediaId: provenance.mediaId }),
       ...(provenance.projectId === undefined ? {} : { projectId: provenance.projectId }),
     } } };

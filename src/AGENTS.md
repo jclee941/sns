@@ -33,7 +33,7 @@ src/
 | Approval state machine | `review/review.ts`, `review/review-types.ts` | Immutable selection and legal draft transitions |
 | Trusted publisher context | `review/review-publish.ts`, `config/runtime-paths.ts` | `config/runtime-paths.ts` holds `REVIEW_RUNTIME_PATHS`; `resolveReviewRuntime` binds process paths to trusted persona/runtime row |
 | Owner interactions | `review/review-buttons.ts`, `review/review-callback.ts`, `review/approved-dispatch-cli.ts` | Exact preview association and atomic callback selection; separate publisher watches durable approvals |
-| Model registry & CPA status | `config/models.ts`, `config/served-models.ts` | Dependency-free model IDs, role defaults, append-only readable image validators, `DEFAULT_LLM_BASE_URL`, and `modelUnavailable400`/`providerRouteUnavailable` |
+| Model registry & LiteLLM status | `config/models.ts`, `config/served-models.ts` | Dependency-free model IDs, role defaults, append-only readable image validators, `DEFAULT_LLM_BASE_URL`, and `modelUnavailable400`/`providerRouteUnavailable` |
 | Model output | `content/writer.ts`, `content/invitation-photo.ts`, `integrations/image-gen.ts` | Independent original/comment model selection and reference-bound private photos |
 | Historical engagement admission | `engagement/native-history.ts`, `engagement/reciprocity-journal.ts` | Preserve retired native history unchanged; exclude duplicate effects and enforce claims, holds and inherited publish lease |
 | Report delivery | `reporting/activity-report.ts`, `reporting/activity-report-state.ts` | Collection/planning versus durable batch reservation |

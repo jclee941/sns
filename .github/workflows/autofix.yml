@@ -47,6 +47,8 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
           SNS_ERROR_ISSUES_LOGIN: ${{ vars.SNS_ERROR_ISSUES_LOGIN }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
           CPA_API_KEY: ${{ secrets.CPA_API_KEY }}
           CPA_BASE_URL: ${{ secrets.CPA_BASE_URL }}
           # A separate fine-grained credential creates the branch/PR so required CI (verify) starts automatically.
