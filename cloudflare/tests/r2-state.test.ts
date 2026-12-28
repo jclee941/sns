@@ -472,4 +472,34 @@ describe("r2-state", () => {
       await rm(src, { recursive: true, force: true });
     }
   });
+
+  test("putBlobFile fails fast on non-retryable 4xx without extra retries", async () => {
+    let attempts = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        attempts++;
+        return new Response("forbidden", { status: 403 });
+      },
+    });
+    const src = await mkdtemp(join(tmpdir(), "sns-r2-403-src-"));
+    try {
+      const file = join(src, "sample.txt");
+      await writeFile(file, "hello");
+      const client = new R2Client({
+        accountId: "test",
+        bucket: "sns-state",
+        accessKeyId: "ak",
+        secretAccessKey: "sk",
+        prefix: "sns-k3s-v1",
+        endpoint: server.url.origin,
+        statusPath: join(src, "status.json"),
+      });
+      await expect(client.putBlobFile(file)).rejects.toThrow("r2_put_file_failed:403");
+      expect(attempts).toBe(1);
+    } finally {
+      await server.stop(true);
+      await rm(src, { recursive: true, force: true });
+    }
+  });
 });

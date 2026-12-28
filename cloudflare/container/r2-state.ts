@@ -504,8 +504,11 @@ export class R2Client {
     const delays = [500, 1500];
     let lastErr: unknown;
     for (let attempt = 0; attempt <= delays.length; attempt++) {
+      let res: Response;
+      let sha256: string;
+      let size: number;
       try {
-        const { sha256, size } = await sha256File(filePath);
+        ({ sha256, size } = await sha256File(filePath));
         const signed = signS3Request({
           method: "PUT",
           endpoint: this.config.endpoint,
@@ -516,28 +519,33 @@ export class R2Client {
           payloadSha256: sha256,
           contentType,
         });
-        const res = await fetch(signed.url, {
+        res = await fetch(signed.url, {
           method: "PUT",
           headers: signed.headers,
           body: Bun.file(filePath),
           signal: AbortSignal.timeout(300_000),
         });
-        // Retry 400 (e.g. XAmzContentSHA256Mismatch if a large journal was atomically replaced mid-stream)
-        // with a fresh hash+key, alongside transient 429/5xx errors.
-        if ((res.status === 400 || res.status === 429 || res.status >= 500) && attempt < delays.length) {
-          await res.body?.cancel().catch(() => {});
-          await new Promise(resolve => setTimeout(resolve, delays[attempt]!));
-          continue;
-        }
-        if (!res.ok) throw new Error(`r2_put_file_failed:${res.status}`);
-        return { sha256, size };
       } catch (err) {
         lastErr = err;
         if (attempt < delays.length) {
           await new Promise(resolve => setTimeout(resolve, delays[attempt]!));
           continue;
         }
+        break;
       }
+      // Retry 400 (e.g. XAmzContentSHA256Mismatch if a large journal was atomically replaced mid-stream)
+      // with a fresh hash+key, alongside transient 429/5xx errors. Fail fast on non-retryable 4xx (e.g. 401/403/404).
+      if ((res.status === 400 || res.status === 429 || res.status >= 500) && attempt < delays.length) {
+        await res.body?.cancel().catch(() => {});
+        await new Promise(resolve => setTimeout(resolve, delays[attempt]!));
+        continue;
+      }
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`r2_put_file_failed:${res.status}`);
+      }
+      await res.body?.cancel().catch(() => {});
+      return { sha256, size };
     }
     throw lastErr instanceof Error ? lastErr : new Error("r2_put_file_failed");
   }
