@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   effectiveFilesOf,
+  gcBlobs,
   isTopLevelCritical,
   normalizeStrongEtag,
   R2Client,
@@ -16,13 +17,14 @@ import {
 } from "../container/r2-state";
 
 function createMockR2Server() {
-  const objects = new Map<string, { bytes: Uint8Array; etag: string }>();
+  const objects = new Map<string, { bytes: Uint8Array; etag: string; lastModifiedMs: number }>();
   let seq = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req) {
-      const key = new URL(req.url).pathname;
+      const parsed = new URL(req.url);
+      const key = parsed.pathname;
       if (req.method === "PUT") {
         const ifMatch = req.headers.get("if-match");
         const existing = objects.get(key);
@@ -30,8 +32,25 @@ function createMockR2Server() {
           return new Response("Precondition Failed", { status: 412 });
         }
         const etag = `"etag-${++seq}"`;
-        objects.set(key, { bytes: new Uint8Array(await req.arrayBuffer()), etag });
+        objects.set(key, { bytes: new Uint8Array(await req.arrayBuffer()), etag, lastModifiedMs: Date.now() });
         return new Response(null, { status: 200, headers: { etag } });
+      }
+      if (req.method === "DELETE") {
+        objects.delete(key);
+        return new Response(null, { status: 204 });
+      }
+      if (req.method === "GET" && parsed.searchParams.get("list-type") === "2") {
+        const prefix = parsed.searchParams.get("prefix") ?? "";
+        const bucketPrefix = key.endsWith("/") ? key : `${key}/`;
+        const entries: string[] = [];
+        for (const [objPath, meta] of objects.entries()) {
+          if (!objPath.startsWith(bucketPrefix)) continue;
+          const relKey = decodeURIComponent(objPath.slice(bucketPrefix.length));
+          if (!relKey.startsWith(prefix)) continue;
+          entries.push(`<Contents><Key>${relKey}</Key><LastModified>${new Date(meta.lastModifiedMs).toISOString()}</LastModified></Contents>`);
+        }
+        const xml = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><IsTruncated>false</IsTruncated>${entries.join("")}</ListBucketResult>`;
+        return new Response(xml, { status: 200, headers: { "content-type": "application/xml" } });
       }
       if (req.method === "GET") {
         const val = objects.get(key);
@@ -94,6 +113,15 @@ describe("r2-state", () => {
     expect(shouldSyncRelPath("session-browser/ActorSafetyLists/a")).toBe(false);
     expect(shouldSyncRelPath("session-browser/hyphen-data/h")).toBe(false);
     expect(shouldSyncRelPath("session-browser/ZxcvbnData/z")).toBe(false);
+    expect(shouldSyncRelPath("session-browser/Variations")).toBe(false);
+    expect(shouldSyncRelPath("session-browser/Safe Browsing/db")).toBe(false);
+    expect(shouldSyncRelPath("session-browser/Default/DIPS")).toBe(false);
+    expect(shouldSyncRelPath("session-browser/Default/DIPS-wal")).toBe(false);
+    expect(shouldSyncRelPath("session-browser/Default/Reporting and NEL")).toBe(false);
+    expect(shouldSyncRelPath("session-browser/Default/Top Sites")).toBe(false);
+    expect(shouldSyncRelPath("session-browser/Default/Network Action Predictor")).toBe(false);
+    expect(shouldSyncRelPath("session-browser/Default/shared_proto_db/000009.log")).toBe(false);
+    expect(shouldSyncRelPath("session-browser/Default/Site Characteristics Database/000001.ldb")).toBe(false);
     expect(shouldSyncRelPath("session-browser/SingletonLock")).toBe(false);
     expect(shouldSyncRelPath("session-browser/.owner.lock")).toBe(false);
     expect(shouldSyncRelPath("data/graph-stage/abc.jpg")).toBe(false);
@@ -296,6 +324,182 @@ describe("r2-state", () => {
       await rm(src, { recursive: true, force: true });
       await rm(dst1, { recursive: true, force: true });
       await rm(dst2, { recursive: true, force: true });
+    }
+  });
+
+  test("interrupted upload never corrupts previously committed manifest because blobs are content-addressed", async () => {
+    const { server, objects } = createMockR2Server();
+    const src = await mkdtemp(join(tmpdir(), "sns-r2-cas-src-"));
+    const dst = await mkdtemp(join(tmpdir(), "sns-r2-cas-dst-"));
+    try {
+      await mkdir(join(src, "runtime"), { recursive: true });
+      await mkdir(join(src, "session-browser/Default"), { recursive: true });
+      await writeFile(join(src, "runtime/runtime.env"), "V=1\n");
+      await writeFile(join(src, "session-browser/Default/Preferences"), '{"v":1}');
+
+      const client = new R2Client({
+        accountId: "test",
+        bucket: "sns-state",
+        accessKeyId: "ak",
+        secretAccessKey: "sk",
+        prefix: "sns-k3s-v1",
+        endpoint: server.url.origin,
+        statusPath: join(dst, "status.json"),
+      });
+
+      const first = await uploadAll(client, src);
+      const committedPrefs = first.manifest.files["session-browser/Default/Preferences"]!;
+      expect(committedPrefs.blob).toBe(committedPrefs.sha256);
+      expect(objects.has(`/sns-state/sns-k3s-v1/blobs/${committedPrefs.sha256}`)).toBe(true);
+      expect(objects.has("/sns-state/sns-k3s-v1/files/session-browser/Default/Preferences")).toBe(false);
+
+      // Simulate a crash after uploading a newer version of Preferences but BEFORE manifest.json is written.
+      await writeFile(join(src, "session-browser/Default/Preferences"), '{"v":2,"extra":true}');
+      const originalWriteManifest = client.writeManifest.bind(client);
+      client.writeManifest = async () => { throw new Error("simulated_sigkill_before_manifest"); };
+      await expect(uploadAll(client, src)).rejects.toThrow("simulated_sigkill_before_manifest");
+      client.writeManifest = originalWriteManifest;
+
+      // The previously committed manifest still restores cleanly from its immutable blob!
+      const restored = await restoreAll(client, dst);
+      expect(restored.downloaded).toBe(2);
+      expect(await readFile(join(dst, "session-browser/Default/Preferences"), "utf8")).toBe('{"v":1}');
+
+      // Subsequent unchanged upload preserves the blob pointer (never silently falls back to missing files/<rel>).
+      await writeFile(join(src, "session-browser/Default/Preferences"), '{"v":1}');
+      const second = await uploadAll(client, src, { trustStatCache: false });
+      expect(second.uploaded).toBe(0);
+      expect(second.manifest.files["session-browser/Default/Preferences"]?.blob).toBe(committedPrefs.sha256);
+    } finally {
+      await server.stop(true);
+      await rm(src, { recursive: true, force: true });
+      await rm(dst, { recursive: true, force: true });
+    }
+  });
+
+  test("restoreAll remains backwards-compatible with legacy files/<rel> manifest entries without blob field", async () => {
+    const { server } = createMockR2Server();
+    const dst = await mkdtemp(join(tmpdir(), "sns-r2-legacy-dst-"));
+    try {
+      const client = new R2Client({
+        accountId: "test",
+        bucket: "sns-state",
+        accessKeyId: "ak",
+        secretAccessKey: "sk",
+        prefix: "sns-k3s-v1",
+        endpoint: server.url.origin,
+        statusPath: join(dst, "status.json"),
+      });
+      const bytes = Buffer.from("LEGACY=1\n", "utf8");
+      const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+      await client.putObject(client.fileKey("runtime/runtime.env"), bytes);
+      await client.writeManifest({
+        version: 1,
+        updatedAt: Date.now(),
+        files: {
+          "runtime/runtime.env": { sha256, size: bytes.byteLength, mode: 0o600, uid: 0, gid: 0, mtimeMs: Date.now() },
+        },
+      });
+      const restored = await restoreAll(client, dst);
+      expect(restored.downloaded).toBe(1);
+      expect(await readFile(join(dst, "runtime/runtime.env"), "utf8")).toBe("LEGACY=1\n");
+    } finally {
+      await server.stop(true);
+      await rm(dst, { recursive: true, force: true });
+    }
+  });
+
+  test("gcBlobs deletes only unreferenced blobs past grace window while preserving live and recent orphan blobs", async () => {
+    const { server, objects } = createMockR2Server();
+    const src = await mkdtemp(join(tmpdir(), "sns-r2-gc-src-"));
+    try {
+      await mkdir(join(src, "runtime"), { recursive: true });
+      await writeFile(join(src, "runtime/runtime.env"), "V=1\n");
+      const client = new R2Client({
+        accountId: "test",
+        bucket: "sns-state",
+        accessKeyId: "ak",
+        secretAccessKey: "sk",
+        prefix: "sns-k3s-v1",
+        endpoint: server.url.origin,
+        statusPath: join(src, "status.json"),
+      });
+
+      const v1 = await uploadAll(client, src);
+      const oldLiveHash = v1.manifest.files["runtime/runtime.env"]!.blob!;
+
+      // Upload v2 so oldLiveHash becomes unreferenced; upload v3 so v2 becomes a recent orphan.
+      await writeFile(join(src, "runtime/runtime.env"), "V=2\n");
+      const v2 = await uploadAll(client, src);
+      const recentOrphanHash = v2.manifest.files["runtime/runtime.env"]!.blob!;
+
+      await writeFile(join(src, "runtime/runtime.env"), "V=3\n");
+      const v3 = await uploadAll(client, src);
+      const currentLiveHash = v3.manifest.files["runtime/runtime.env"]!.blob!;
+
+      const now = Date.now();
+      // Age oldLiveHash AND currentLiveHash beyond 24h; keep recentOrphanHash inside 24h grace.
+      objects.get(`/sns-state/sns-k3s-v1/blobs/${oldLiveHash}`)!.lastModifiedMs = now - 48 * 3_600_000;
+      objects.get(`/sns-state/sns-k3s-v1/blobs/${currentLiveHash}`)!.lastModifiedMs = now - 48 * 3_600_000;
+      objects.get(`/sns-state/sns-k3s-v1/blobs/${recentOrphanHash}`)!.lastModifiedMs = now - 2 * 3_600_000;
+
+      const gc = await gcBlobs(client, { now, graceMs: 24 * 3_600_000 });
+      expect(gc).toEqual({ scanned: 3, live: 1, deleted: 1, retainedGrace: 1 });
+      expect(objects.has(`/sns-state/sns-k3s-v1/blobs/${oldLiveHash}`)).toBe(false);
+      expect(objects.has(`/sns-state/sns-k3s-v1/blobs/${recentOrphanHash}`)).toBe(true);
+      expect(objects.has(`/sns-state/sns-k3s-v1/blobs/${currentLiveHash}`)).toBe(true);
+
+      // Concurrent manifest update mid-scan aborts GC cleanly without deleting newly eligible blobs.
+      objects.get(`/sns-state/sns-k3s-v1/blobs/${recentOrphanHash}`)!.lastModifiedMs = now - 48 * 3_600_000;
+      const origList = client.listObjects.bind(client);
+      client.listObjects = async (prefix, shouldStop) => {
+        const listed = await origList(prefix, shouldStop);
+        await client.writeManifest({ ...v3.manifest, updatedAt: v3.manifest.updatedAt + 1 });
+        return listed;
+      };
+      const aborted = await gcBlobs(client, { now, graceMs: 24 * 3_600_000 });
+      expect(aborted).toEqual({ scanned: 2, live: 1, deleted: 0, retainedGrace: 0, aborted: true });
+      expect(objects.has(`/sns-state/sns-k3s-v1/blobs/${recentOrphanHash}`)).toBe(true);
+      client.listObjects = origList;
+
+      // shouldStop aborts before deleting anything.
+      const stopped = await gcBlobs(client, { now, graceMs: 24 * 3_600_000, shouldStop: () => true });
+      expect(stopped.aborted).toBe(true);
+      expect(stopped.deleted).toBe(0);
+      expect(objects.has(`/sns-state/sns-k3s-v1/blobs/${recentOrphanHash}`)).toBe(true);
+    } finally {
+      await server.stop(true);
+      await rm(src, { recursive: true, force: true });
+    }
+  });
+
+  test("putBlobFile fails fast on non-retryable 4xx without extra retries", async () => {
+    let attempts = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch() {
+        attempts++;
+        return new Response("forbidden", { status: 403 });
+      },
+    });
+    const src = await mkdtemp(join(tmpdir(), "sns-r2-403-src-"));
+    try {
+      const file = join(src, "sample.txt");
+      await writeFile(file, "hello");
+      const client = new R2Client({
+        accountId: "test",
+        bucket: "sns-state",
+        accessKeyId: "ak",
+        secretAccessKey: "sk",
+        prefix: "sns-k3s-v1",
+        endpoint: server.url.origin,
+        statusPath: join(src, "status.json"),
+      });
+      await expect(client.putBlobFile(file)).rejects.toThrow("r2_put_file_failed:403");
+      expect(attempts).toBe(1);
+    } finally {
+      await server.stop(true);
+      await rm(src, { recursive: true, force: true });
     }
   });
 });

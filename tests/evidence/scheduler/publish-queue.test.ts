@@ -71,7 +71,7 @@ test("an exact approved selection waits in the same FIFO ahead of the next sched
   } finally { watcher.close(); }
 });
 
-test.each(["comments", "exchange", "invitations"])("%s absolute deadline is computed from proven entry", job => {
+test.each(["comments", "exchange", "followers", "invitations"])("%s absolute deadline is computed from proven entry", job => {
   const env = publishEnvironment(job, 9_000_000, { SNS_PUBLISH_BUDGET_MS: "600000" });
   expect(env[`SNS_${job.toUpperCase()}_DEADLINE_AT`]).toBe("9600000");
 });

@@ -2,8 +2,8 @@ import { acquirePublishTurn, COALESCED, exactPublishSelection } from "../config/
 import { trackPublishRun } from "./job-outcomes";
 
 export function publishEnvironment(job: string, enteredAt: number, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const key = ({ comments: "SNS_COMMENTS_DEADLINE_AT", invitations: "SNS_INVITATIONS_DEADLINE_AT",
-    exchange: "SNS_EXCHANGE_DEADLINE_AT" } as Record<string, string>)[job];
+  const key = ({ comments: "SNS_COMMENTS_DEADLINE_AT", followers: "SNS_FOLLOWERS_DEADLINE_AT",
+    invitations: "SNS_INVITATIONS_DEADLINE_AT", exchange: "SNS_EXCHANGE_DEADLINE_AT" } as Record<string, string>)[job];
   if (key === undefined || env.SNS_PUBLISH_BUDGET_MS === undefined) return { ...env, SNS_PUBLISH_ENTERED_AT: String(enteredAt) };
   const budget = Number(env.SNS_PUBLISH_BUDGET_MS);
   if (!Number.isSafeInteger(budget) || budget <= 0) throw new Error("invalid_publish_budget");

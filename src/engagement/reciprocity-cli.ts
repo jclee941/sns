@@ -635,6 +635,9 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
         const fullFollowerScan = followersOnly && nativeApiSelected && unfollowEnabled(env)
           ? fullFollowerScanDue(priorSnapshot, ports.now(), unfollowHoldUntil(env))
           : false;
+        const inheritedFollowers = process.env["SNS_FOLLOWERS_DEADLINE_AT"];
+        const followersDeadline = inheritedFollowers !== undefined && /^[1-9]\d*$/.test(inheritedFollowers) &&
+          Number.isSafeInteger(Number(inheritedFollowers)) ? Number(inheritedFollowers) : undefined;
         let afterFollowerScan: BrowserReciprocityPorts["afterFollowerScan"];
         let unfollowPassRan = false;
         let runUnfollowPass: ((snapshot: FollowerSnapshot) => Promise<BrowserBlocked | undefined>) | undefined;
@@ -646,7 +649,8 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
             const inbox = await readUnfollowInbox(ports.dataDir, env["THREADS_APP_ID"], owner, ports.now());
             if (unfollowEnabled(env)) {
               const unfollows = await runStaleUnfollows(unfollowOwner, { store, browser, now: ports.now, inbox, snapshot,
-                holdUntil: async () => unfollowHoldUntil(await ports.environment()) });
+                holdUntil: async () => unfollowHoldUntil(await ports.environment()),
+                ...(followersDeadline === undefined ? {} : { deadlineAt: followersDeadline }) });
               console.error(JSON.stringify({ event: "unfollow_execution", ...unfollows }));
               if (unfollows.status === "blocked" || unfollows.status === "uncertain")
                 return { status: "blocked", reason: unfollows.reason === "provider_wait" || unfollows.reason === "rate_limit"

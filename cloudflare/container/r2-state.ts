@@ -29,6 +29,8 @@ export interface ManifestEntry {
   readonly uid: number;
   readonly gid: number;
   readonly mtimeMs: number;
+  /** Immutable content-addressed blob hash under `blobs/<sha256>`. Absent on legacy `files/<rel>` entries. */
+  readonly blob?: string;
 }
 
 export interface BaseArchivePart {
@@ -95,6 +97,7 @@ const PRIVATE_RUNTIME_SUBDIRS = [
   "scheduler-outcomes",
 ] as const;
 const SAFE_PART_NAME = /^[a-z0-9-]+$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 const ANY_LOCK_PATH_RE = /(^|\/)[^/]+\.lock(\/|$)/;
 const RELEASED_DIR_RE = /(^|\/)\.released-[^/]+(\/|$)/;
 
@@ -164,6 +167,7 @@ export function signS3Request(input: {
   readonly endpoint: string;
   readonly bucket: string;
   readonly key: string;
+  readonly query?: Readonly<Record<string, string>>;
   readonly accessKeyId: string;
   readonly secretAccessKey: string;
   readonly body?: Uint8Array;
@@ -176,6 +180,13 @@ export function signS3Request(input: {
   const service = "s3";
   const parsed = new URL(input.endpoint);
   const path = encodeS3Path(input.bucket, input.key);
+  const canonicalQuery = input.query
+    ? Object.entries(input.query)
+      .map(([k, v]) => [encodeRfc3986(k), encodeRfc3986(v)] as const)
+      .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]))
+      .map(([k, v]) => `${k}=${v}`)
+      .join("&")
+    : "";
   const { amz, date } = amzDate(input.now ?? new Date());
   const payloadHash = input.payloadSha256 ?? (input.body !== undefined ? sha256Hex(input.body) : sha256Hex(""));
 
@@ -199,7 +210,7 @@ export function signS3Request(input: {
 
   const canonicalHeaders = canonicalHeadersList.map(([k, v]) => `${k}:${v}\n`).join("");
   const signedHeaders = canonicalHeadersList.map(([k]) => k).join(";");
-  const canonicalRequest = [input.method, path, "", canonicalHeaders, signedHeaders, payloadHash].join("\n");
+  const canonicalRequest = [input.method, path, canonicalQuery, canonicalHeaders, signedHeaders, payloadHash].join("\n");
   const scope = `${date}/${region}/${service}/aws4_request`;
   const stringToSign = ["AWS4-HMAC-SHA256", amz, scope, sha256Hex(canonicalRequest)].join("\n");
 
@@ -218,7 +229,7 @@ export function signS3Request(input: {
   if (input.contentType !== undefined) {
     headers["Content-Type"] = input.contentType;
   }
-  return { url: `${input.endpoint}${path}`, headers };
+  return { url: `${input.endpoint}${path}${canonicalQuery ? `?${canonicalQuery}` : ""}`, headers };
 }
 
 export function shouldSyncRelPath(relPath: string): boolean {
@@ -243,11 +254,23 @@ export function shouldSyncRelPath(relPath: string): boolean {
       sub === "SingletonSocket" ||
       sub === "SingletonCookie" ||
       sub === ".owner.lock" ||
+      sub === "Variations" ||
       sub.startsWith("BrowserMetrics") ||
+      sub.startsWith("Safe Browsing") ||
       sub === "Default/History" ||
       sub === "Default/History-journal" ||
       sub === "Default/Favicons" ||
       sub === "Default/Favicons-journal" ||
+      sub === "Default/DIPS" ||
+      sub.startsWith("Default/DIPS-") ||
+      sub === "Default/Reporting and NEL" ||
+      sub.startsWith("Default/Reporting and NEL-") ||
+      sub === "Default/Top Sites" ||
+      sub.startsWith("Default/Top Sites-") ||
+      sub === "Default/Network Action Predictor" ||
+      sub.startsWith("Default/Network Action Predictor-") ||
+      sub.startsWith("Default/shared_proto_db/") ||
+      sub.startsWith("Default/Site Characteristics Database/") ||
       sub.startsWith("Default/Cache/") ||
       sub.startsWith("Default/Code Cache/") ||
       sub.startsWith("Default/GPUCache/") ||
@@ -361,8 +384,93 @@ export class R2Client {
     return this.key(`files/${relPath}`);
   }
 
+  blobKey(sha256: string): string {
+    if (!SHA256_HEX.test(sha256)) {
+      throw new Error(`r2_invalid_blob_hash:${sha256.slice(0, 32)}`);
+    }
+    return this.key(`blobs/${sha256}`);
+  }
+
+  objectKeyFor(relPath: string, entry: ManifestEntry): string {
+    if (entry.blob !== undefined) {
+      if (entry.blob !== entry.sha256 || !SHA256_HEX.test(entry.blob)) {
+        throw new Error(`r2_manifest_blob_mismatch:${relPath}`);
+      }
+      return this.blobKey(entry.blob);
+    }
+    return this.fileKey(relPath);
+  }
+
+  blobPrefix(): string {
+    return this.key("blobs/");
+  }
+
   basePartKey(baseId: string, name: string): string {
     return this.key(`base/${baseId}/${name}.tar.zst`);
+  }
+
+  async listObjects(
+    prefix: string,
+    shouldStop?: () => boolean,
+  ): Promise<readonly { readonly key: string; readonly lastModifiedMs: number }[]> {
+    const decodeXml = (raw: string): string =>
+      raw
+        .replaceAll("&lt;", "<")
+        .replaceAll("&gt;", ">")
+        .replaceAll("&quot;", '"')
+        .replaceAll("&apos;", "'")
+        .replaceAll("&amp;", "&");
+    const items: { readonly key: string; readonly lastModifiedMs: number }[] = [];
+    let continuationToken: string | undefined;
+    for (;;) {
+      if (shouldStop?.()) break;
+      const query: Record<string, string> = {
+        "list-type": "2",
+        prefix,
+        "max-keys": "1000",
+        ...(continuationToken ? { "continuation-token": continuationToken } : {}),
+      };
+      const signed = signS3Request({
+        method: "GET",
+        endpoint: this.config.endpoint,
+        bucket: this.config.bucket,
+        key: "",
+        query,
+        accessKeyId: this.config.accessKeyId,
+        secretAccessKey: this.config.secretAccessKey,
+      });
+      const res = await fetchWithRetry(signed.url, { method: "GET", headers: signed.headers }, 60_000);
+      if (!res.ok) throw new Error(`r2_list_failed:${res.status}`);
+      const xml = await res.text();
+      for (const match of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+        const block = match[1]!;
+        const keyMatch = /<Key>([\s\S]*?)<\/Key>/.exec(block);
+        const lmMatch = /<LastModified>([\s\S]*?)<\/LastModified>/.exec(block);
+        if (!keyMatch || !lmMatch) continue;
+        const lastModifiedMs = Date.parse(decodeXml(lmMatch[1]!.trim()));
+        if (!Number.isFinite(lastModifiedMs)) continue;
+        items.push({ key: decodeXml(keyMatch[1]!), lastModifiedMs });
+      }
+      const truncated = /<IsTruncated>\s*true\s*<\/IsTruncated>/i.test(xml);
+      const nextMatch = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml);
+      if (!truncated || !nextMatch) break;
+      continuationToken = decodeXml(nextMatch[1]!.trim());
+    }
+    return items;
+  }
+
+  async deleteObject(key: string): Promise<void> {
+    const signed = signS3Request({
+      method: "DELETE",
+      endpoint: this.config.endpoint,
+      bucket: this.config.bucket,
+      key,
+      accessKeyId: this.config.accessKeyId,
+      secretAccessKey: this.config.secretAccessKey,
+    });
+    const res = await fetchWithRetry(signed.url, { method: "DELETE", headers: signed.headers }, 60_000);
+    if (res.status === 404) return;
+    if (!res.ok) throw new Error(`r2_delete_failed:${res.status}`);
   }
 
   async putObject(key: string, body: Uint8Array, contentType = "application/octet-stream", extraHeaders?: Readonly<Record<string, string>>): Promise<string | null> {
@@ -390,6 +498,56 @@ export class R2Client {
       throw new Error(`r2_put_failed:${res.status}`);
     }
     return normalizeStrongEtag(res.headers.get("etag"));
+  }
+
+  async putBlobFile(filePath: string, contentType = "application/octet-stream"): Promise<{ readonly sha256: string; readonly size: number }> {
+    const delays = [500, 1500];
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      let res: Response;
+      let sha256: string;
+      let size: number;
+      try {
+        ({ sha256, size } = await sha256File(filePath));
+        const signed = signS3Request({
+          method: "PUT",
+          endpoint: this.config.endpoint,
+          bucket: this.config.bucket,
+          key: this.blobKey(sha256),
+          accessKeyId: this.config.accessKeyId,
+          secretAccessKey: this.config.secretAccessKey,
+          payloadSha256: sha256,
+          contentType,
+        });
+        res = await fetch(signed.url, {
+          method: "PUT",
+          headers: signed.headers,
+          body: Bun.file(filePath),
+          signal: AbortSignal.timeout(300_000),
+        });
+      } catch (err) {
+        lastErr = err;
+        if (attempt < delays.length) {
+          await new Promise(resolve => setTimeout(resolve, delays[attempt]!));
+          continue;
+        }
+        break;
+      }
+      // Retry 400 (e.g. XAmzContentSHA256Mismatch if a large journal was atomically replaced mid-stream)
+      // with a fresh hash+key, alongside transient 429/5xx errors. Fail fast on non-retryable 4xx (e.g. 401/403/404).
+      if ((res.status === 400 || res.status === 429 || res.status >= 500) && attempt < delays.length) {
+        await res.body?.cancel().catch(() => {});
+        await new Promise(resolve => setTimeout(resolve, delays[attempt]!));
+        continue;
+      }
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`r2_put_file_failed:${res.status}`);
+      }
+      await res.body?.cancel().catch(() => {});
+      return { sha256, size };
+    }
+    throw lastErr instanceof Error ? lastErr : new Error("r2_put_file_failed");
   }
 
   async putFile(key: string, filePath: string, contentType = "application/zstd"): Promise<{ readonly sha256: string; readonly size: number }> {
@@ -1100,12 +1258,12 @@ export async function uploadAll(client: R2Client, rootDir: string, options: {
           return;
         }
         if (prev && prev.sha256 === meta.sha256 && prev.size === meta.size && prev.mode === meta.mode) {
-          nextOverlay[rel] = meta;
+          nextOverlay[rel] = prev.blob !== undefined ? { ...meta, blob: prev.blob } : meta;
           skipped++;
           return;
         }
-        const putRes = await client.putFile(client.fileKey(rel), fullPath);
-        nextOverlay[rel] = { ...meta, sha256: putRes.sha256, size: putRes.size };
+        const putRes = await client.putBlobFile(fullPath);
+        nextOverlay[rel] = { ...meta, sha256: putRes.sha256, size: putRes.size, blob: putRes.sha256 };
         uploaded++;
         totalBytes += putRes.size;
         return;
@@ -1118,12 +1276,12 @@ export async function uploadAll(client: R2Client, rootDir: string, options: {
         return;
       }
       if (prev && prev.sha256 === item.entry.sha256 && prev.size === item.entry.size && prev.mode === item.entry.mode) {
-        nextOverlay[rel] = item.entry;
+        nextOverlay[rel] = prev.blob !== undefined ? { ...item.entry, blob: prev.blob } : item.entry;
         skipped++;
         return;
       }
-      await client.putObject(client.fileKey(rel), item.bytes);
-      nextOverlay[rel] = item.entry;
+      await client.putObject(client.blobKey(item.entry.sha256), item.bytes);
+      nextOverlay[rel] = { ...item.entry, blob: item.entry.sha256 };
       uploaded++;
       totalBytes += item.bytes.byteLength;
     });
@@ -1240,7 +1398,7 @@ export async function restoreAll(
     if (entry.size > STREAM_HASH_THRESHOLD_BYTES) {
       await mkdirParentsForRel(full, rel);
       const tmp = `${full}.${crypto.randomUUID()}.tmp`;
-      await client.downloadToFile(client.fileKey(rel), tmp, entry.sha256, entry.size);
+      await client.downloadToFile(client.objectKeyFor(rel, entry), tmp, entry.sha256, entry.size);
       await chmod(tmp, entry.mode || 0o600);
       if (isRootProcess() && (entry.uid === 0 || entry.uid === 1026)) {
         await chown(tmp, entry.uid, entry.gid);
@@ -1251,7 +1409,7 @@ export async function restoreAll(
       downloaded++;
       return;
     }
-    const bytes = await client.getObject(client.fileKey(rel));
+    const bytes = await client.getObject(client.objectKeyFor(rel, entry));
     if (bytes === null) throw new Error(`r2_object_missing:${rel}`);
     const actualSha = sha256Hex(bytes);
     if (actualSha !== entry.sha256 || bytes.byteLength !== entry.size) {
@@ -1274,6 +1432,88 @@ export async function restoreAll(
 
   const totalFiles = Object.keys(effectiveFilesOf(manifest)).filter(shouldSyncRelPath).length;
   return { downloaded, skipped, totalFiles, baseRestored };
+}
+
+const DEFAULT_BLOB_GC_GRACE_MS = 24 * 3_600_000;
+const BLOB_GC_INTERVAL_MS = 3_600_000;
+
+/** Mark-and-sweep GC for unreferenced content-addressed blobs older than `graceMs`.
+ * Never deletes any blob referenced by the current manifest or any unreferenced blob still within the grace window.
+ * Re-verifies manifest ETag before deletion so a concurrent commit that revives a hash aborts cleanly. */
+export async function gcBlobs(
+  client: R2Client,
+  options: {
+    readonly graceMs?: number;
+    readonly now?: number;
+    readonly maxDeletes?: number;
+    readonly shouldStop?: () => boolean;
+  } = {},
+): Promise<{
+  readonly scanned: number;
+  readonly live: number;
+  readonly deleted: number;
+  readonly retainedGrace: number;
+  readonly aborted?: boolean;
+}> {
+  const initial = await client.readManifestWithEtag();
+  if (initial === null) throw new Error("r2_manifest_missing");
+  const { manifest, etag: initialEtag } = initial;
+  const liveBlobs = new Set<string>();
+  for (const entry of Object.values(manifest.files)) {
+    if (entry.blob) liveBlobs.add(entry.blob);
+  }
+  if (manifest.base) {
+    for (const entry of Object.values(manifest.base.files)) {
+      if (entry.blob) liveBlobs.add(entry.blob);
+    }
+  }
+  const now = options.now ?? Date.now();
+  const graceMs = options.graceMs ?? DEFAULT_BLOB_GC_GRACE_MS;
+  const maxDeletes = options.maxDeletes ?? 5_000;
+  const prefix = client.blobPrefix();
+  const objects = await client.listObjects(prefix, options.shouldStop);
+  if (options.shouldStop?.()) {
+    return { scanned: objects.length, live: liveBlobs.size, deleted: 0, retainedGrace: 0, aborted: true };
+  }
+  const toDelete: string[] = [];
+  let retainedGrace = 0;
+  for (const obj of objects) {
+    if (!obj.key.startsWith(prefix)) continue;
+    const hash = obj.key.slice(prefix.length);
+    if (!SHA256_HEX.test(hash)) continue;
+    if (liveBlobs.has(hash)) continue;
+    if (now - obj.lastModifiedMs < graceMs) {
+      retainedGrace++;
+      continue;
+    }
+    if (toDelete.length < maxDeletes) {
+      toDelete.push(obj.key);
+    }
+  }
+  if (toDelete.length === 0) {
+    return { scanned: objects.length, live: liveBlobs.size, deleted: 0, retainedGrace };
+  }
+  const recheck = await client.readManifestWithEtag();
+  if (
+    recheck === null ||
+    (initialEtag !== null && recheck.etag !== initialEtag) ||
+    recheck.manifest.updatedAt !== manifest.updatedAt
+  ) {
+    return { scanned: objects.length, live: liveBlobs.size, deleted: 0, retainedGrace, aborted: true };
+  }
+  let deleted = 0;
+  await runPool(toDelete, 16, async key => {
+    if (options.shouldStop?.()) return;
+    await client.deleteObject(key);
+    deleted++;
+  });
+  return {
+    scanned: objects.length,
+    live: liveBlobs.size,
+    deleted,
+    retainedGrace,
+    ...(options.shouldStop?.() ? { aborted: true } : {}),
+  };
 }
 
 async function watchLoop(client: R2Client, config: R2Config, rootDir: string): Promise<void> {
@@ -1364,8 +1604,8 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
                   return;
                 }
                 if (prev && prev.sha256 === meta.sha256 && prev.size === meta.size && prev.mode === meta.mode) return;
-                const putRes = await client.putFile(client.fileKey(rel), fullPath);
-                updatedOverlay[rel] = { ...meta, sha256: putRes.sha256, size: putRes.size };
+                const putRes = await client.putBlobFile(fullPath);
+                updatedOverlay[rel] = { ...meta, sha256: putRes.sha256, size: putRes.size, blob: putRes.sha256 };
                 deletedSet.delete(rel);
                 uploadedTotal++;
                 changed++;
@@ -1385,8 +1625,8 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
               if (prev && prev.sha256 === item.entry.sha256 && prev.size === item.entry.size && prev.mode === item.entry.mode) {
                 return;
               }
-              await client.putObject(client.fileKey(rel), item.bytes);
-              updatedOverlay[rel] = item.entry;
+              await client.putObject(client.blobKey(item.entry.sha256), item.bytes);
+              updatedOverlay[rel] = { ...item.entry, blob: item.entry.sha256 };
               deletedSet.delete(rel);
               uploadedTotal++;
               changed++;
@@ -1468,6 +1708,22 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
   }
 
   const sweepTimer = setInterval(() => void enqueueSync(true, false), 60_000);
+  const gcTimer = setInterval(() => {
+    syncChain = syncChain.then(async () => {
+      if (stopping) return;
+      try {
+        const res = await gcBlobs(client, { shouldStop: () => stopping });
+        if (res.deleted > 0) {
+          console.log(JSON.stringify({ event: "r2_blob_gc_done", ...res }));
+        }
+      } catch (err) {
+        console.error(JSON.stringify({
+          event: "r2_blob_gc_error",
+          reason: err instanceof Error ? err.message.slice(0, 120) : "gc_error",
+        }));
+      }
+    });
+  }, BLOB_GC_INTERVAL_MS);
   await persistStatus();
   console.log(JSON.stringify({
     event: "r2_watch_started",
@@ -1480,10 +1736,13 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
       if (stopping) return;
       stopping = true;
       clearInterval(sweepTimer);
+      clearInterval(gcTimer);
       if (debounceTimer) clearTimeout(debounceTimer);
       if (maxWaitTimer) clearTimeout(maxWaitTimer);
       for (const w of watchers) w.close();
-      void enqueueSync(true, true).finally(() => resolve());
+      // Flush only pending dirty files here so supervisord stops Chrome cleanly without a duplicate
+      // full-tree sweep; entrypoint.sh runs the single authoritative final flush after supervisord exits.
+      void enqueueSync(false).finally(() => resolve());
     };
     process.on("SIGTERM", stop);
     process.on("SIGINT", stop);
@@ -1512,6 +1771,9 @@ if (import.meta.main) {
       fileCount: effectiveCount,
     }));
     process.exitCode = manifest === null ? 1 : 0;
+  } else if (command === "gc") {
+    const res = await gcBlobs(client);
+    console.log(JSON.stringify({ event: "r2_blob_gc_done", ...res }));
   } else if ((command === "seed" || command === "upload" || command === "restore" || command === "watch" || command === "flush") && rootArg) {
     if (command === "seed") {
       const result = await seedBase(client, rootArg);
@@ -1570,7 +1832,7 @@ if (import.meta.main) {
       await watchLoop(client, config, rootArg);
     }
   } else {
-    console.error("Usage: r2-state.ts <seed|upload|restore|watch|flush> <rootDir> | status");
+    console.error("Usage: r2-state.ts <seed|upload|restore|watch|flush> <rootDir> | status | gc");
     process.exitCode = 64;
   }
 }

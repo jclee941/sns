@@ -1,16 +1,95 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { loadPersonas } from "../../../src/config/personas";
 
+const REPO_ROOT = resolve(import.meta.dir, "../../..");
+
+/** Strips JSONC line/block comments and trailing commas while preserving string literals verbatim. */
+function parseJsonc(raw: string): unknown {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i]!;
+    const next = raw[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < raw.length && raw[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      let closed = false;
+      while (i + 1 < raw.length) {
+        if (raw[i] === "*" && raw[i + 1] === "/") {
+          i += 2;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) throw new SyntaxError("unterminated_block_comment");
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  // Remove trailing commas before closing object/array brackets outside string literals.
+  let cleaned = "";
+  inString = false;
+  escaped = false;
+  for (let j = 0; j < out.length; j++) {
+    const ch = out[j]!;
+    if (inString) {
+      cleaned += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let k = j + 1;
+      while (k < out.length && /\s/.test(out[k]!)) k++;
+      if (out[k] === "}" || out[k] === "]") continue;
+    }
+    cleaned += ch;
+  }
+  return JSON.parse(cleaned);
+}
+
 test("wrangler.jsonc names the sns Worker and keeps custom-domain routes out of git", () => {
-  const raw = readFileSync("cloudflare/wrangler.jsonc", "utf8");
-  const withoutComments = raw.replace(/^\s*\/\/.*$/gmu, "");
-  const config = JSON.parse(withoutComments) as Record<string, unknown>;
+  const raw = readFileSync(join(REPO_ROOT, "cloudflare/wrangler.jsonc"), "utf8");
+  const config = parseJsonc(raw) as Record<string, unknown>;
   expect(config["name"]).toBe("sns");
   expect(config["workers_dev"]).toBe(false);
   expect(config["routes"]).toBeUndefined();
+
+  // Verify JSONC parser preserves URL strings while stripping inline/block comments and trailing commas.
+  const sample = parseJsonc('{\n  "url": "https://example.invalid/a//b/*c*/", // inline\n  /* block */\n  "list": [1, 2,],\n}') as Record<string, unknown>;
+  expect(sample).toEqual({ url: "https://example.invalid/a//b/*c*/", list: [1, 2] });
+  expect(() => parseJsonc('{"a": 1} /* unterminated')).toThrow("unterminated_block_comment");
 });
 
 test("served-models URLs default to .invalid placeholders when env overrides are unset", () => {
@@ -23,7 +102,7 @@ test("served-models URLs default to .invalid placeholders when env overrides are
       "-e",
       'import { DEFAULT_LLM_BASE_URL, publicBaseUrl } from "./src/config/served-models.ts"; console.log(JSON.stringify({ llm: DEFAULT_LLM_BASE_URL, pub: publicBaseUrl() }));',
     ],
-    { env, stdout: "pipe", stderr: "pipe" },
+    { cwd: REPO_ROOT, env, stdout: "pipe", stderr: "pipe" },
   );
   expect(proc.exitCode).toBe(0);
   const parsed = JSON.parse(proc.stdout.toString().trim()) as { llm: string; pub: string };
