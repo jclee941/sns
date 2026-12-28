@@ -15,6 +15,10 @@ export const UNFOLLOW_LIMITS = {
 export const MAX_UNFOLLOW_CHECKS_PER_RUN = 20;
 /** Wall-clock ceiling for profile relationship probes per unfollow run so slow timeouts fit inside the followers job budget. */
 export const MAX_UNFOLLOW_PROBE_MS = 240_000;
+/** Headroom reserved before a followers job deadline so a ~30s probe + 3-step unfollow + cleanup never trigger SIGTERM (exit 143). */
+export const UNFOLLOW_SETTLEMENT_MARGIN_MS = 120_000;
+/** Minimum remaining budget required before reserving and dispatching a new 3-step unfollow write (before profile + mutation + after readback) so intents are not left stranded. */
+export const UNFOLLOW_EFFECT_MARGIN_MS = 90_000;
 /** Pace full multi-page follower inventory scans to 72 min (and 6 h while provider/follow holds are active). */
 export function fullFollowerScanDue(snapshot: FollowerSnapshot | undefined, now: number, holdUntil: number): boolean {
   if (snapshot === undefined) return true;

@@ -3,7 +3,8 @@ import { readFailureScope } from "./browser";
 import { evaluateUnfollow, type ReciprocityStore } from "./reciprocity-journal";
 import { nativeProviderHolds } from "./native-history";
 import { relationshipProof, sameRelationship, type UnfollowEntry } from "./unfollow-state";
-import { MAX_UNFOLLOW_CHECKS_PER_RUN, MAX_UNFOLLOW_PROBE_MS, UNFOLLOW_LIMITS } from "./unfollow-planning";
+import { MAX_UNFOLLOW_CHECKS_PER_RUN, MAX_UNFOLLOW_PROBE_MS, UNFOLLOW_EFFECT_MARGIN_MS, UNFOLLOW_LIMITS,
+  UNFOLLOW_SETTLEMENT_MARGIN_MS } from "./unfollow-planning";
 import { observeBackDelete } from "./back-delete";
 import { rankUnfollows, type IncomingInteraction } from "./unfollow-policy";
 import type { FollowerSnapshot } from "./follower-snapshot";
@@ -25,6 +26,8 @@ export async function runStaleUnfollows(input: {
   readonly inbox?: readonly IncomingInteraction[];
   readonly allowBackDelete?: boolean;
   readonly snapshot?: FollowerSnapshot;
+  /** Inherited followers job deadline (`SNS_FOLLOWERS_DEADLINE_AT`): stop probing or reserving before SIGTERM. */
+  readonly deadlineAt?: number;
 }): Promise<UnfollowRun> {
   let attempted = 0, done = 0;
   const skipped: NonNullable<UnfollowRun["skipped"]>[number][] = [];
@@ -72,6 +75,7 @@ export async function runStaleUnfollows(input: {
       if (latest && ports.now() < latest.attemptedAt + UNFOLLOW_LIMITS.minimumSpacing)
         return result(attempted ? "recorded" : "no_action", "minimum_spacing");
       if (checks >= MAX_UNFOLLOW_CHECKS_PER_RUN || (checks > 0 && probeElapsedMs >= MAX_UNFOLLOW_PROBE_MS)) break;
+      if (ports.deadlineAt !== undefined && ports.now() + UNFOLLOW_SETTLEMENT_MARGIN_MS >= ports.deadlineAt) break;
       checks++;
       const since = ports.now();
       let fresh: Awaited<ReturnType<NonNullable<ThreadsBrowser["relationship"]>>>;
@@ -112,6 +116,7 @@ export async function runStaleUnfollows(input: {
         if (!backDelete) await rememberSkip(target.id, "not_following", now);
         continue;
       }
+      if (ports.deadlineAt !== undefined && ports.now() + UNFOLLOW_EFFECT_MARGIN_MS >= ports.deadlineAt) break;
       const origin = backDelete ? undefined : journal.entries.find(e => e.targetWebId === target.id && e.targetUsername === target.username &&
         e.completedAt === target.followedAt && e.source === "discovery" && e.actions.follow === "done")!;
       const plan = backDelete && firstMissing

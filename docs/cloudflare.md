@@ -56,6 +56,19 @@
 - `eunji.username`은 앞선 `@` 제거·소문자화 후 `^[a-z0-9._]{1,30}$`를 통과해야 하며, 비객체 JSON이나 잘못된 핸들은 `PersonaConfigError("invalid_binding")`으로 즉시 중단합니다.
 - `jieun.username`은 항상 `null`로 고정되며 `eunji`와 교차 바인딩할 수 없습니다.
 
+## R2 V2 콘텐츠 주소화 오버레이 및 GC
+
+오버레이 파일은 `blobs/<sha256>` 불변 키로 업로드되며 `manifest.json`의 `files[rel].blob`에 해시가 기록됩니다(기존 `files/<rel>` 레거시 항목도 복원 하위호환 유지). 중단된 플러시·`SIGKILL`이 발생해도 커밋된 `manifest.json`의 기존 blob은 덮어쓰지 않습니다.
+
+- `r2-sync` 워처는 1시간 주기로 `gcBlobs`(`r2-state.ts gc`, 회당 최대 5,000건·`SIGTERM` 시 즉시 중단)를 실행해 현재 `manifest.json`에서 참조하지 않고 24시간 유예가 지난 고아 `blobs/*` 객체만 안전하게 삭제합니다.
+- **주의**: R2 버킷에 `blobs/` 대상 단순 기간 만료 라이프사이클 규칙(예: 7일 후 삭제)을 설정하지 마십시오. 장기 미변경 파일(`runtime.env`, `drafts/*`, `review-assets/*`)의 유효 blob까지 삭제되어 다음 복원이 `r2_object_missing`으로 실패합니다.
+
+## WAF / Security Level 예외 규칙
+
+존 전체 `security_level`이 `under_attack`(IUAM)으로 전환되거나 Bot Fight Mode가 켜지면, Meta Graph 크롤러(`facebookexternalhit`), Meta 웹훅(`facebookexternalua`), 컨테이너 자체 `/media/once/*` 공개 검증 요청이 `403 managed_challenge`로 차단되어 이미지·캐러셀 게시와 웹훅 수신이 중단됩니다.
+
+커스텀 도메인 존의 `http_request_firewall_custom` 규칙에 운영 호스트의 `/media/*`, `/webhook`, `/_cf/*`, `/`, `/health` 경로만 한정해 `securityLevel`/`http_request_sbfm`/`bic`/`hot`/`uaBlock` 스킵 규칙을 등록합니다(`/webhook`은 HMAC 서명, `/media/once/*`는 일회성 암호화 토큰, `/_cf/*`는 Bearer 토큰으로 별도 인증됨).
+
 ## 관리 엔드포인트 (`Authorization: Bearer $SNS_CF_ADMIN_TOKEN`)
 
 | 엔드포인트 | 메서드 | 설명 |

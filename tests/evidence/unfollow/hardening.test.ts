@@ -14,7 +14,8 @@ import { createReciprocityStore, evaluateFollowReturn, evaluateReciprocity, eval
 import { runStaleUnfollows } from "../../../src/engagement/unfollow";
 import { runUnfollowPlanCli } from "../../../src/engagement/unfollow-cli";
 import { FULL_FOLLOWER_SCAN_INTERVAL_MS, fullFollowerScanDue, MAX_UNFOLLOW_CHECKS_PER_RUN,
-  MAX_UNFOLLOW_PROBE_MS, UNFOLLOW_LIMITS } from "../../../src/engagement/unfollow-planning";
+  MAX_UNFOLLOW_PROBE_MS, UNFOLLOW_EFFECT_MARGIN_MS, UNFOLLOW_LIMITS,
+  UNFOLLOW_SETTLEMENT_MARGIN_MS } from "../../../src/engagement/unfollow-planning";
 import { rememberUnfollowSkip } from "../../../src/engagement/unfollow-skips";
 import type { RelationshipProof } from "../../../src/engagement/unfollow-state";
 import { createTempDir, removeTempDir } from "../shared/temp-dir";
@@ -552,4 +553,103 @@ test("unfollow plan CLI outputs accurate summary counts without modifying state 
   expect(await readFile(join(dir, `reciprocity-${ACCOUNT}.json`), "utf8")).toBe(journalBefore);
   expect(await readFile(join(dir, `reciprocity-${ACCOUNT}-follower-snapshot.json`), "utf8")).toBe(snapBefore);
   expect(await readFile(join(dir, `reciprocity-${ACCOUNT}-unfollow-skips.json`), "utf8")).toBe(skipsBefore);
+});
+
+test("runStaleUnfollows and CLI --followers-only honor SNS_FOLLOWERS_DEADLINE_AT without leaving stranded intents", async () => {
+  const store = createReciprocityStore(dir, ACCOUNT);
+  await seedNonReturner(store, 4);
+  const ctx = { persona: "eunji" as const, ownerId: "100", ownerUsername: OWNER };
+
+  // 1. Remaining budget < UNFOLLOW_SETTLEMENT_MARGIN_MS stops cleanly before probing any profile.
+  let clock = NOW;
+  const probed: string[] = [];
+  const unfollowed: string[] = [];
+  const browser: Pick<ThreadsBrowser, "relationship" | "unfollow"> = {
+    relationship: async target => {
+      probed.push(target.id);
+      clock += UNFOLLOW_SETTLEMENT_MARGIN_MS - UNFOLLOW_EFFECT_MARGIN_MS + 10_000;
+      return {
+        status: "ok",
+        value: {
+          ownerId: "100", ownerUsername: OWNER, observedAt: clock,
+          targetId: target.id, targetUsername: target.username,
+          relation: { following: true, followedBy: false, outgoingRequest: false },
+        },
+      };
+    },
+    unfollow: async target => {
+      unfollowed.push(target.id);
+      return {
+        status: "done",
+        proof: {
+          ownerId: "100", ownerUsername: OWNER, observedAt: clock,
+          targetId: target.id, targetUsername: target.username,
+          relation: { following: false, followedBy: false, outgoingRequest: false },
+        },
+      };
+    },
+  };
+  const tight = await runStaleUnfollows(ctx, {
+    store, browser, now: () => clock, holdUntil: async () => 0,
+    deadlineAt: clock + UNFOLLOW_SETTLEMENT_MARGIN_MS,
+  });
+  expect(tight).toMatchObject({ status: "no_action", attempted: 0, done: 0 });
+  expect(probed).toEqual([]);
+  expect(unfollowed).toEqual([]);
+
+  // 2. When a slow probe consumes remaining time below UNFOLLOW_EFFECT_MARGIN_MS, no unfollow intent is reserved.
+  const slowProbeDeadline = clock + UNFOLLOW_SETTLEMENT_MARGIN_MS + 1;
+  const afterSlowProbe = await runStaleUnfollows(ctx, {
+    store, browser, now: () => clock, holdUntil: async () => 0,
+    deadlineAt: slowProbeDeadline,
+  });
+  expect(afterSlowProbe).toMatchObject({ status: "no_action", attempted: 0, done: 0 });
+  expect(probed).toHaveLength(1);
+  expect(unfollowed).toEqual([]);
+  expect((await store.read()).unfollows ?? []).toEqual([]);
+
+  // 3. CLI --followers-only with SNS_FOLLOWERS_DEADLINE_AT persists the full snapshot even when the scan leaves
+  //    too little time for unfollow probes, and exits 0 without probing past the deadline.
+  probed.length = 0;
+  const prevDeadline = process.env["SNS_FOLLOWERS_DEADLINE_AT"];
+  let cliClock = NOW + 1_000_000;
+  process.env["SNS_FOLLOWERS_DEADLINE_AT"] = String(cliClock + 600_000);
+  const logSpy = spyOn(console, "log").mockImplementation(() => {});
+  const errSpy = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const code = await runReciprocityCli(["run", "--native-api", "--followers-only", "--execute"], {
+      environment: async () => ({
+        SNS_OPERATION_MODE: "review", SNS_REACTOR_RETURNS_ENABLED: "true", SNS_UNFOLLOW_ENABLED: "true",
+        SNS_PERSONA: "eunji", THREADS_USERNAME: OWNER, THREADS_USER_ID: ACCOUNT, SNS_BROWSER_ACCOUNT_ID: "100",
+      }),
+      dataDir: dir, now: () => cliClock, browser: async () => { throw new Error("unused"); },
+      nativeApi: async () => ({
+        close: async () => {},
+        identity: async () => ({ status: "ok", value: OWNER }),
+        followers: async () => {
+          // Simulate a 500s full scan leaving 100s (< UNFOLLOW_SETTLEMENT_MARGIN_MS = 120s) before deadline.
+          cliClock += 500_000;
+          return {
+            status: "ok",
+            value: {
+              ownerId: "100", ownerUsername: OWNER, pages: 120, complete: true, malformed: 0,
+              members: [{ id: "999", username: "keeper", relation: { followedBy: true, following: true, outgoingRequest: false } }],
+            },
+          };
+        },
+        planFollowBack: async () => ({ status: "ok", value: "already" }),
+        followBack: async () => ({ status: "ok", value: "already" }),
+        relationship: browser.relationship,
+        unfollow: browser.unfollow,
+      }) as never,
+    });
+    expect(code).toBe(0);
+    expect(probed).toEqual([]);
+    expect((await store.followerSnapshot!.read())?.observedAt).toBe(cliClock);
+  } finally {
+    if (prevDeadline === undefined) delete process.env["SNS_FOLLOWERS_DEADLINE_AT"];
+    else process.env["SNS_FOLLOWERS_DEADLINE_AT"] = prevDeadline;
+    logSpy.mockRestore();
+    errSpy.mockRestore();
+  }
 });

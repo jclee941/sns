@@ -36,6 +36,12 @@ interface StoredSnapshot {
   readonly createdAt: number;
 }
 
+interface StoredContainerExit {
+  readonly at: number;
+  readonly ok: boolean;
+  readonly message: string;
+}
+
 const SINGLETON_NAME = "sns-eunji-primary";
 const WEB_PORT = 8790;
 const INACTIVITY_TIMEOUT_MS = 6 * 3_600_000;
@@ -138,8 +144,25 @@ export class SnsContainer extends DurableObject<Env> {
     if (!container || this.monitoring) return;
     const monitorPromise = container
       .monitor()
-      .then(() => console.log(JSON.stringify({ event: "sns_container_exited", code: 0 })))
-      .catch(err => console.error(JSON.stringify({ event: "sns_container_failed", message: err instanceof Error ? err.message.slice(0, 200) : "unknown" })))
+      .then(async () => {
+        const at = Date.now();
+        console.log(JSON.stringify({ event: "sns_container_exited", code: 0 }));
+        await this.ctx.storage.put<StoredContainerExit>("lastContainerExit", {
+          at,
+          ok: true,
+          message: "code:0",
+        }).catch(() => {});
+      })
+      .catch(async err => {
+        const at = Date.now();
+        const message = err instanceof Error ? err.message.slice(0, 200) : "unknown";
+        console.error(JSON.stringify({ event: "sns_container_failed", message }));
+        await this.ctx.storage.put<StoredContainerExit>("lastContainerExit", {
+          at,
+          ok: false,
+          message,
+        }).catch(() => {});
+      })
       .finally(() => {
         if (this.monitoring === monitorPromise) {
           this.monitoring = undefined;
@@ -158,6 +181,7 @@ export class SnsContainer extends DurableObject<Env> {
   }
 
   private async stopInline(container: NonNullable<DurableObjectState["container"]>): Promise<void> {
+    const priorMonitor = this.monitoring;
     await stopContainerGracefully(container, {
       onDestroyError: err => {
         console.error(JSON.stringify({
@@ -166,6 +190,10 @@ export class SnsContainer extends DurableObject<Env> {
         }));
       },
     });
+    // Drain the prior exit observer before startInline writes lastStartedAt so lastContainerExit.at stays ordered.
+    if (priorMonitor) {
+      await Promise.race([priorMonitor.catch(() => {}), new Promise(resolve => setTimeout(resolve, 2_000))]);
+    }
   }
 
   private async startInline(
@@ -321,11 +349,12 @@ export class SnsContainer extends DurableObject<Env> {
       if (url.pathname === "/_cf/status" && request.method === "GET") {
         await this.ensureStarted();
         const configuredMode = this.configuredMode();
-        const [lastStartedAt, startedModeRaw, startedImage, latestSnapshot] = await Promise.all([
+        const [lastStartedAt, startedModeRaw, startedImage, latestSnapshot, lastContainerExit] = await Promise.all([
           this.ctx.storage.get<number>("lastStartedAt"),
           this.ctx.storage.get<string>("startedMode"),
           this.ctx.storage.get<string>("startedImage"),
           this.ctx.storage.get<StoredSnapshot>("latestSnapshot"),
+          this.ctx.storage.get<StoredContainerExit>("lastContainerExit"),
         ]);
         const startedMode = startedModeRaw ?? configuredMode;
         const targetImage = this.ctx.container ? this.resolveBaseImage(this.ctx.container) : null;
@@ -338,6 +367,7 @@ export class SnsContainer extends DurableObject<Env> {
           startedImage: startedImage ?? null,
           imageMismatch: targetImage !== null && startedImage !== targetImage,
           lastStartedAt: lastStartedAt ?? null,
+          lastContainerExit: lastContainerExit ?? null,
           latestSnapshot: latestSnapshot ?? null,
         };
         if (startedMode === "standby") {
