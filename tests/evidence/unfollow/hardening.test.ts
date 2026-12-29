@@ -8,10 +8,10 @@ import { backDeleteCandidates, BACK_DELETE_OBSERVATION_GAP } from "../../../src/
 import { createNativeApiEffects } from "../../../src/engagement/native-api-mutations";
 import { createNativeApiReader } from "../../../src/engagement/native-api-read";
 import type { NativeApiOptions } from "../../../src/engagement/native-api-types";
-import { runReciprocityCli } from "../../../src/engagement/reciprocity-cli";
+import { processExitCode, runReciprocityCli } from "../../../src/engagement/reciprocity-cli";
 import { createReciprocityStore, evaluateFollowReturn, evaluateReciprocity, evaluateUnfollow,
   parseJournal } from "../../../src/engagement/reciprocity-journal";
-import { runStaleUnfollows } from "../../../src/engagement/unfollow";
+import { lockAccountWithin, runStaleUnfollows } from "../../../src/engagement/unfollow";
 import { runUnfollowPlanCli } from "../../../src/engagement/unfollow-cli";
 import { FULL_FOLLOWER_SCAN_INTERVAL_MS, fullFollowerScanDue, MAX_UNFOLLOW_CHECKS_PER_RUN,
   MAX_UNFOLLOW_PROBE_MS, UNFOLLOW_EFFECT_MARGIN_MS, UNFOLLOW_LIMITS,
@@ -649,6 +649,90 @@ test("runStaleUnfollows and CLI --followers-only honor SNS_FOLLOWERS_DEADLINE_AT
   } finally {
     if (prevDeadline === undefined) delete process.env["SNS_FOLLOWERS_DEADLINE_AT"];
     else process.env["SNS_FOLLOWERS_DEADLINE_AT"] = prevDeadline;
+    logSpy.mockRestore();
+    errSpy.mockRestore();
+  }
+});
+
+test("bounded account-lock wait recovers from transient normal-drafts contention and classifies persistent busy as exit 75", async () => {
+  // 1. Transient contention succeeds once released within waitMs and respects deadlineAt.
+  let clock = NOW, attempts = 0;
+  const acquired = await lockAccountWithin(
+    { lock: async () => ++attempts >= 3 },
+    { waitMs: 2_000, stepMs: 250, now: () => clock, sleep: async ms => { clock += ms; } },
+  );
+  expect(acquired).toBe(true);
+  expect(attempts).toBe(3);
+  expect(clock).toBe(NOW + 500);
+
+  // Stops early without sleeping past the deadline margin.
+  let tightAttempts = 0, tightClock = NOW;
+  const tight = await lockAccountWithin(
+    { lock: async () => { tightAttempts++; return false; } },
+    {
+      waitMs: 10_000, stepMs: 250, now: () => tightClock,
+      deadlineAt: NOW + 30_300, marginMs: 30_000,
+      sleep: async ms => { tightClock += ms; },
+    },
+  );
+  expect(tight).toBe(false);
+  expect(tightAttempts).toBe(3);
+  expect(tightClock).toBe(NOW + 300);
+
+  // 2. CLI --followers-only retries snapshot lock briefly, saves once unlocked, and reports journalBusy (exit 75) when persistently locked.
+  const holder = createReciprocityStore(dir, ACCOUNT);
+  expect(await holder.lock()).toBe(true);
+  const logSpy = spyOn(console, "log").mockImplementation(() => {});
+  const errSpy = spyOn(console, "error").mockImplementation(() => {});
+  let cliClock = NOW + 2_000_000, sleeps = 0;
+  try {
+    const runWithSleep = (releaseAtSleep: number | null) => {
+      sleeps = 0;
+      const report: { status?: string; journalBusy?: boolean } = {};
+      return runReciprocityCli(["run", "--native-api", "--followers-only", "--execute"], {
+        environment: async () => ({
+          SNS_OPERATION_MODE: "review", SNS_REACTOR_RETURNS_ENABLED: "true", SNS_UNFOLLOW_ENABLED: "true",
+          SNS_PERSONA: "eunji", THREADS_USERNAME: OWNER, THREADS_USER_ID: ACCOUNT, SNS_BROWSER_ACCOUNT_ID: "100",
+        }),
+        dataDir: dir, now: () => cliClock,
+        sleep: async ms => {
+          sleeps++;
+          cliClock += ms;
+          if (releaseAtSleep !== null && sleeps === releaseAtSleep) await holder.unlock();
+        },
+        browser: async () => { throw new Error("unused"); },
+        nativeApi: async () => ({
+          close: async () => {},
+          identity: async () => ({ status: "ok", value: OWNER }),
+          followers: async () => ({
+            status: "ok",
+            value: {
+              ownerId: "100", ownerUsername: OWNER, pages: 1, complete: true, malformed: 0,
+              members: [{ id: "999", username: "keeper", relation: { followedBy: true, following: true, outgoingRequest: false } }],
+            },
+          }),
+          planFollowBack: async () => ({ status: "ok", value: "already" }),
+          followBack: async () => ({ status: "ok", value: "already" }),
+          relationship: async () => { throw new Error("no candidates"); },
+          unfollow: async () => { throw new Error("no candidates"); },
+        }) as never,
+      }, report).then(code => ({ code, report, exit: processExitCode({ code, status: report.status, journalBusy: report.journalBusy }) }));
+    };
+
+    // Persistent contention maps unfollow_snapshot_busy -> journalBusy -> exit 75 (not run failure exit 1).
+    const busy = await runWithSleep(null);
+    expect(busy.code).toBe(1);
+    expect(busy.report.journalBusy).toBe(true);
+    expect(busy.exit).toBe(75);
+    expect(sleeps).toBeGreaterThan(0);
+
+    // Transient contention released during bounded wait saves snapshot and exits 0.
+    const recovered = await runWithSleep(2);
+    expect(recovered.code).toBe(0);
+    expect(recovered.exit).toBe(0);
+    expect((await holder.followerSnapshot!.read())?.observedAt).toBe(cliClock - 500);
+  } finally {
+    await holder.unlock().catch(() => {});
     logSpy.mockRestore();
     errSpy.mockRestore();
   }

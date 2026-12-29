@@ -131,7 +131,8 @@ async function rotateInteractions(options: AllInteractionsOptions, ports: Browse
         continue;
       }
       case "invitations":
-        if (!options.invitations || !exchangeActive() && ports.now() - startedAt >= INVITATION_START_BUDGET_MS) {
+        if (!options.invitations ||
+          (exchangeActive() ? exchangeRemaining() < invitationScan : ports.now() - startedAt >= INVITATION_START_BUDGET_MS)) {
           quiet = { ...quiet, unavailable: [...quiet.unavailable,
             { source: "invitation_first", detail: options.invitations ? "time_budget" : "not_enabled" }] };
           continue;

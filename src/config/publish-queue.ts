@@ -5,8 +5,9 @@ import { acquireFileLock, flockFd, type FileLock } from "./file-lock";
 
 export const QUEUE_CLI = "src/runtime/publish-queue-cli.ts";
 export const COALESCED = 76;
-/** Jobs that take the turn right after the current holder instead of waiting behind older scheduler tickets. */
-export const PRIORITY_JOBS: ReadonlySet<string> = new Set(["comments", "deal-collect", "deal-publish"]);
+/** Jobs that take the turn right after the current holder instead of waiting behind older scheduler tickets.
+ * `web-session-refresh` copies local cookies in <1 s and must not starve behind 10–20 m engagement queues. */
+export const PRIORITY_JOBS: ReadonlySet<string> = new Set(["comments", "deal-collect", "deal-publish", "web-session-refresh"]);
 export const exactPublishSelection = (job: string) => job === "-" || job === "deal-publish";
 
 /** Each exact selection has its own durable id. Only scheduler ticks coalesce by name. */

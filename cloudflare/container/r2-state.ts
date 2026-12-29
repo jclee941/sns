@@ -180,10 +180,11 @@ export function signS3Request(input: {
   const service = "s3";
   const parsed = new URL(input.endpoint);
   const path = encodeS3Path(input.bucket, input.key);
+  const compareCodePoints = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   const canonicalQuery = input.query
     ? Object.entries(input.query)
       .map(([k, v]) => [encodeRfc3986(k), encodeRfc3986(v)] as const)
-      .sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]))
+      .sort((a, b) => compareCodePoints(a[0], b[0]) || compareCodePoints(a[1], b[1]))
       .map(([k, v]) => `${k}=${v}`)
       .join("&")
     : "";
@@ -206,7 +207,7 @@ export function signS3Request(input: {
       extraOut[k] = v.trim();
     }
   }
-  canonicalHeadersList.sort((a, b) => a[0].localeCompare(b[0]));
+  canonicalHeadersList.sort((a, b) => compareCodePoints(a[0], b[0]));
 
   const canonicalHeaders = canonicalHeadersList.map(([k, v]) => `${k}:${v}\n`).join("");
   const signedHeaders = canonicalHeadersList.map(([k]) => k).join(";");

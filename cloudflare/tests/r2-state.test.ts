@@ -502,4 +502,19 @@ describe("r2-state", () => {
       await rm(src, { recursive: true, force: true });
     }
   });
+
+  test("signS3Request sorts query parameters by exact UTF-8 codepoint order (AWS SigV4)", () => {
+    const signed = signS3Request({
+      method: "GET",
+      endpoint: "https://account.r2.cloudflarestorage.com",
+      bucket: "sns-state",
+      key: "",
+      query: { a: "1", Z: "2", _k: "3", "-k": "4" },
+      accessKeyId: "ak",
+      secretAccessKey: "sk",
+      now: new Date("2026-12-28T00:00:00Z"),
+    });
+    // Codepoint order: '-' (45) < 'Z' (90) < '_' (95) < 'a' (97), unlike localeCompare where 'a' < 'Z'.
+    expect(signed.url.split("?")[1]).toBe("-k=4&Z=2&_k=3&a=1");
+  });
 });

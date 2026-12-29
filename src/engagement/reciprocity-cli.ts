@@ -41,7 +41,7 @@ import { assertNativeAvailable, assertNativeBinding, assertNativeLease, nativeCo
 import { autoLoginEnabled, browserLoginConfig, BrowserLoginConfigError } from "./browser-login-config";
 import { runBrowserLogin } from "./browser-login";
 import { operationErrorDiagnostic, type OperationStage } from "./operation-diagnostic";
-import { runStaleUnfollows } from "./unfollow";
+import { lockAccountWithin, runStaleUnfollows, UNFOLLOW_LOCK_WAIT_MS } from "./unfollow";
 import { unfollowEnabled } from "./native-unfollow-contract";
 import { recordFollowerSnapshot } from "./follower-snapshot";
 import type { FollowerSnapshot } from "./follower-snapshot";
@@ -66,6 +66,7 @@ export interface ReciprocityCliPorts {
   readonly personaContext?: IncomingCliPorts["personaContext"];
   readonly collectPersona?: IncomingCliPorts["collectPersona"];
   readonly writeComment?: BrowserReciprocityPorts["writeComment"];
+  readonly sleep?: (ms: number) => Promise<void>;
 }
 /** Bounded shared publish-lock hold for new exchange admission (other lock waiters give up after 300 seconds). */
 export const EXCHANGE_LOCK_ADMISSION_MS = 240_000;
@@ -174,9 +175,12 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
   };
   const output = (value: object) => {
     report.status = "status" in value && typeof value.status === "string" ? value.status : undefined;
-    report.journalBusy = report.status === "blocked" && "outcome" in value && value.outcome !== null &&
+    const detail = "detail" in value && typeof value.detail === "string" ? value.detail : undefined;
+    report.journalBusy = report.status === "blocked" && (
+      detail === "unfollow_snapshot_busy" || detail === "unfollow_account_busy" ||
+      "outcome" in value && value.outcome !== null &&
       typeof value.outcome === "object" && "status" in value.outcome && value.outcome.status === "wait" &&
-      "reason" in value.outcome && value.outcome.reason === "journal_busy";
+      "reason" in value.outcome && value.outcome.reason === "journal_busy");
     const details = nativeApiSelected && args[0] === "run" && process.env["SNS_PUBLISH_ENTERED_AT"] !== undefined &&
       (args.includes("--followers-only") || args.includes("--all-interactions") || args.includes("--invitation-first")) &&
       "pending" in value && Array.isArray(value.pending)
@@ -650,6 +654,8 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
             if (unfollowEnabled(env)) {
               const unfollows = await runStaleUnfollows(unfollowOwner, { store, browser, now: ports.now, inbox, snapshot,
                 holdUntil: async () => unfollowHoldUntil(await ports.environment()),
+                lockWaitMs: UNFOLLOW_LOCK_WAIT_MS,
+                ...(ports.sleep === undefined ? {} : { sleep: ports.sleep }),
                 ...(followersDeadline === undefined ? {} : { deadlineAt: followersDeadline }) });
               console.error(JSON.stringify({ event: "unfollow_execution", ...unfollows }));
               if (unfollows.status === "blocked" || unfollows.status === "uncertain")
@@ -674,7 +680,10 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
             const snapshot = recordFollowerSnapshot(prior, scan, { ...unfollowOwner, now: observedAt });
             if (!snapshot) return undefined;
             if (snapshot !== prior) {
-              if (!await store.lock()) return { status: "blocked", reason: "missing_data", detail: "unfollow_snapshot_busy" };
+              if (!await lockAccountWithin(store, {
+                waitMs: UNFOLLOW_LOCK_WAIT_MS, now: ports.now, deadlineAt: followersDeadline,
+                marginMs: 30_000, sleep: ports.sleep,
+              })) return { status: "blocked", reason: "missing_data", detail: "unfollow_snapshot_busy" };
               try { await store.followerSnapshot.save(snapshot); } finally { await store.unlock(); }
             }
             return runUnfollowPass!(snapshot);
