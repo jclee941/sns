@@ -314,11 +314,24 @@ function isPrivateRelPath(relPath: string): boolean {
 }
 
 export function isRotatingRelPath(relPath: string): boolean {
-  return (
+  if (
     relPath.startsWith("data/threads-webhooks/") ||
-    relPath.startsWith("data/persona-private/persona-evidence/") ||
-    relPath.startsWith("session-browser/")
-  );
+    relPath.startsWith("data/persona-private/persona-evidence/")
+  ) {
+    return true;
+  }
+  if (relPath.startsWith("session-browser/")) {
+    const sub = relPath.slice("session-browser/".length);
+    return (
+      sub.startsWith("Default/Local Storage/") ||
+      sub.startsWith("Default/Session Storage/") ||
+      sub.startsWith("Default/IndexedDB/") ||
+      sub.startsWith("Default/Sessions/") ||
+      sub.startsWith("Default/Sessions_Encrypted/") ||
+      sub.startsWith("PKIMetadata/")
+    );
+  }
+  return false;
 }
 
 function isEnoent(err: unknown): boolean {
@@ -1662,7 +1675,15 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
           const failedRels: string[] = [];
           const liveRels: string[] = [];
           const recordDeleted = (rel: string) => {
-            if ((CRITICAL_BASE_FILES as readonly string[]).includes(rel)) return;
+            if ((CRITICAL_BASE_FILES as readonly string[]).includes(rel)) {
+              const reason = `r2_refused_critical_file_missing:${rel}`;
+              errorCount++;
+              lastError = reason;
+              lastSweepOk = false;
+              lastSweepError = reason;
+              console.error(JSON.stringify({ event: "r2_sync_error", fullSweep: false, reason }));
+              return;
+            }
             if (Object.prototype.hasOwnProperty.call(updatedOverlay, rel)) {
               delete updatedOverlay[rel];
               changed++;

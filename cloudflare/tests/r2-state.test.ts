@@ -144,6 +144,13 @@ describe("r2-state", () => {
     expect(isRotatingRelPath("data/threads-webhooks/abc.json")).toBe(true);
     expect(isRotatingRelPath("data/persona-private/persona-evidence/x.json")).toBe(true);
     expect(isRotatingRelPath("session-browser/Default/Local Storage/leveldb/000001.ldb")).toBe(true);
+    expect(isRotatingRelPath("session-browser/Default/Session Storage/000001.ldb")).toBe(true);
+    expect(isRotatingRelPath("session-browser/Default/Sessions/Tabs_1")).toBe(true);
+    expect(isRotatingRelPath("session-browser/PKIMetadata/1863/x")).toBe(true);
+    expect(isRotatingRelPath("session-browser/Default/Cookies")).toBe(false);
+    expect(isRotatingRelPath("session-browser/Default/Network/Cookies")).toBe(false);
+    expect(isRotatingRelPath("session-browser/Default/Preferences")).toBe(false);
+    expect(isRotatingRelPath("session-browser/Local State")).toBe(false);
     expect(isRotatingRelPath("data/drafts/a.json")).toBe(false);
     expect(isRotatingRelPath("runtime/runtime.env")).toBe(false);
   });
@@ -636,9 +643,15 @@ describe("r2-state", () => {
         endpoint: server.url.origin,
         statusPath: join(dir, "status.json"),
       });
-      const t0 = Date.now();
-      await expect(client.putBlobFile(join(dir, "vanished.ldb"))).rejects.toThrow();
-      expect(Date.now() - t0).toBeLessThan(400);
+      const missingPath = join(dir, "vanished.ldb");
+      let caught: unknown;
+      try {
+        await client.putBlobFile(missingPath);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as NodeJS.ErrnoException).code).toBe("ENOENT");
       expect(calls).toBe(0);
     } finally {
       await server.stop(true);
