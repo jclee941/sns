@@ -240,7 +240,7 @@ export function shouldSyncRelPath(relPath: string): boolean {
   if (norm.startsWith("data/graph-stage/")) return false;
   if (norm.startsWith("runtime/publish.queue/")) {
     const file = norm.slice("runtime/publish.queue/".length);
-    if (file.endsWith(".ticket") || file === "allocator" || file === "turnstile" || file === "priority") {
+    if (file.endsWith(".ticket") || file.endsWith(".gate") || file === "allocator" || file === "turnstile" || file === "priority") {
       return false;
     }
   }
@@ -313,18 +313,43 @@ function isPrivateRelPath(relPath: string): boolean {
   return false;
 }
 
+export function isRotatingRelPath(relPath: string): boolean {
+  if (
+    relPath.startsWith("data/threads-webhooks/") ||
+    relPath.startsWith("data/persona-private/persona-evidence/")
+  ) {
+    return true;
+  }
+  if (relPath.startsWith("session-browser/")) {
+    const sub = relPath.slice("session-browser/".length);
+    return (
+      sub.startsWith("Default/Local Storage/") ||
+      sub.startsWith("Default/Session Storage/") ||
+      sub.startsWith("Default/IndexedDB/") ||
+      sub.startsWith("Default/Sessions/") ||
+      sub.startsWith("Default/Sessions_Encrypted/") ||
+      sub.startsWith("PKIMetadata/")
+    );
+  }
+  return false;
+}
+
+function isEnoent(err: unknown): boolean {
+  return err instanceof Error && "code" in err && (err as NodeJS.ErrnoException).code === "ENOENT";
+}
+
 export function isTopLevelCritical(relPath: string): boolean {
   if (!shouldSyncRelPath(relPath)) return false;
   if (relPath.startsWith("config/") || relPath.startsWith("secrets/") || relPath.startsWith("seal/")) return true;
-  if (relPath.startsWith("runtime/")) return true;
-  if (relPath.startsWith("data/")) return !isAssetRelPath(relPath);
+  if (relPath.startsWith("runtime/")) return relPath !== "runtime/publish.queue/sequence";
+  if (relPath.startsWith("data/")) return !isAssetRelPath(relPath) && !relPath.startsWith("data/scheduler-outcomes/");
   if (relPath.startsWith("session-browser/Default/")) {
     const sub = relPath.slice("session-browser/Default/".length);
+    // High-churn Chromium stores (Local Storage/leveldb, Session Storage, IndexedDB, Sessions*) sync on the
+    // 60s sweep and shutdown flush rather than triggering 2s write-through storms on every LevelDB compaction.
     return sub.startsWith("Cookies") || sub.startsWith("Network/Cookies") ||
       sub.startsWith("Network/Network Persistent State") || sub.startsWith("Network/TransportSecurity") ||
-      sub.startsWith("Local Storage/") || sub.startsWith("Session Storage/") ||
-      sub.startsWith("Network Persistent State") || sub.startsWith("Preferences") || sub.startsWith("Web Data") ||
-      sub.startsWith("IndexedDB/") || sub.startsWith("Sessions");
+      sub.startsWith("Network Persistent State") || sub.startsWith("Preferences") || sub.startsWith("Web Data");
   }
   return relPath === "session-browser/Local State";
 }
@@ -527,6 +552,7 @@ export class R2Client {
           signal: AbortSignal.timeout(300_000),
         });
       } catch (err) {
+        if (isEnoent(err)) throw err;
         lastErr = err;
         if (attempt < delays.length) {
           await new Promise(resolve => setTimeout(resolve, delays[attempt]!));
@@ -1172,19 +1198,41 @@ export async function seedBase(client: R2Client, rootDir: string, options: {
   };
 }
 
-function guardBaseDeletions(baseFiles: Record<string, ManifestEntry>, deleted: readonly string[]): void {
+function guardBaseDeletions(
+  baseFiles: Record<string, ManifestEntry>,
+  deleted: readonly string[],
+  prevEffective?: Readonly<Record<string, ManifestEntry>>,
+  nextLiveKeys?: ReadonlySet<string>,
+): void {
   const deletedSet = new Set(deleted);
   for (const crit of CRITICAL_BASE_FILES) {
     if (baseFiles[crit] && deletedSet.has(crit)) {
       throw new Error(`r2_refused_critical_file_missing:${crit}`);
     }
   }
-  const baseCount = Object.keys(baseFiles).length;
-  const maxAllowed = baseCount < 500
-    ? Math.max(10, Math.floor(baseCount * 0.5))
-    : Math.max(500, Math.floor(baseCount * 0.25));
-  if (baseCount > 0 && deleted.length > maxAllowed) {
-    throw new Error(`r2_refused_mass_deletion:${deleted.length}`);
+  // Enforce cumulative base-deletion limits on durable (non-rotating) files so normal retention pruning of
+  // webhooks, persona evidence, and Chromium LevelDB/Sessions never deadlocks sweeps over time.
+  const durableBase = Object.keys(baseFiles).filter(rel => shouldSyncRelPath(rel) && !isRotatingRelPath(rel));
+  const durableDeleted = deleted.filter(rel => shouldSyncRelPath(rel) && !isRotatingRelPath(rel));
+  const durableCount = durableBase.length;
+  const maxDurableAllowed = durableCount < 500
+    ? Math.max(10, Math.floor(durableCount * 0.5))
+    : Math.max(500, Math.floor(durableCount * 0.25));
+  if (durableCount > 0 && durableDeleted.length > maxDurableAllowed) {
+    throw new Error(`r2_refused_mass_deletion:${durableDeleted.length}`);
+  }
+  // Also catch a sudden single-commit wipe across all currently-live files (including rotating directories).
+  if (prevEffective && nextLiveKeys) {
+    const prevLive = Object.keys(prevEffective).filter(shouldSyncRelPath);
+    if (prevLive.length >= 500) {
+      let newlyMissing = 0;
+      for (const rel of prevLive) {
+        if (!nextLiveKeys.has(rel)) newlyMissing++;
+      }
+      if (newlyMissing > Math.floor(prevLive.length * 0.5)) {
+        throw new Error(`r2_refused_mass_deletion:${newlyMissing}`);
+      }
+    }
   }
 }
 
@@ -1209,10 +1257,10 @@ export async function uploadAll(client: R2Client, rootDir: string, options: {
     await walkEntries(rootDir, top, relFiles, relDirs, options.pathMap);
   }
   relFiles.sort();
-  const presentSet = new Set(relFiles);
 
   let current = options.existing !== undefined ? options.existing : await client.readManifestWithEtag();
   for (let casAttempt = 0; casAttempt < 6; casAttempt++) {
+    const presentSet = new Set(relFiles);
     const existing = current?.manifest ?? null;
     const base = existing?.version === 2 ? existing.base : undefined;
     const effective = effectiveFilesOf(existing);
@@ -1232,7 +1280,10 @@ export async function uploadAll(client: R2Client, rootDir: string, options: {
       if (allowStat && prev) {
         try {
           const st = await lstat(fullPath);
-          if (!st.isFile() || st.isSymbolicLink()) return;
+          if (!st.isFile() || st.isSymbolicLink()) {
+            presentSet.delete(rel);
+            return;
+          }
           if (prev.size === st.size && prev.mtimeMs === Math.floor(st.mtimeMs) && prev.mode === (st.mode & 0o777)) {
             if (inOverlay && (!baseEntry || baseEntry.sha256 !== inOverlay.sha256 || baseEntry.mode !== inOverlay.mode)) {
               nextOverlay[rel] = inOverlay;
@@ -1243,17 +1294,35 @@ export async function uploadAll(client: R2Client, rootDir: string, options: {
             return;
           }
         } catch (err) {
-          if (err instanceof Error && "code" in err && (err as NodeJS.ErrnoException).code === "ENOENT") return;
+          if (isEnoent(err)) {
+            presentSet.delete(rel);
+            return;
+          }
           throw err;
         }
       }
 
-      const st = await lstat(fullPath).catch(() => null);
-      if (!st || !st.isFile() || st.isSymbolicLink()) return;
+      let st;
+      try {
+        st = await lstat(fullPath);
+      } catch (err) {
+        if (isEnoent(err)) {
+          presentSet.delete(rel);
+          return;
+        }
+        throw err;
+      }
+      if (!st.isFile() || st.isSymbolicLink()) {
+        presentSet.delete(rel);
+        return;
+      }
 
       if (st.size > STREAM_HASH_THRESHOLD_BYTES) {
         const meta = await readLocalMeta(fullPath);
-        if (meta === null) return;
+        if (meta === null) {
+          presentSet.delete(rel);
+          return;
+        }
         if (baseEntry && baseEntry.sha256 === meta.sha256 && baseEntry.size === meta.size && baseEntry.mode === meta.mode) {
           skipped++;
           return;
@@ -1263,15 +1332,26 @@ export async function uploadAll(client: R2Client, rootDir: string, options: {
           skipped++;
           return;
         }
-        const putRes = await client.putBlobFile(fullPath);
-        nextOverlay[rel] = { ...meta, sha256: putRes.sha256, size: putRes.size, blob: putRes.sha256 };
-        uploaded++;
-        totalBytes += putRes.size;
+        try {
+          const putRes = await client.putBlobFile(fullPath);
+          nextOverlay[rel] = { ...meta, sha256: putRes.sha256, size: putRes.size, blob: putRes.sha256 };
+          uploaded++;
+          totalBytes += putRes.size;
+        } catch (err) {
+          if (isEnoent(err)) {
+            presentSet.delete(rel);
+            return;
+          }
+          throw err;
+        }
         return;
       }
 
       const item = await readLocalEntry(fullPath);
-      if (item === null) return;
+      if (item === null) {
+        presentSet.delete(rel);
+        return;
+      }
       if (baseEntry && baseEntry.sha256 === item.entry.sha256 && baseEntry.size === item.entry.size && baseEntry.mode === item.entry.mode) {
         skipped++;
         return;
@@ -1293,7 +1373,7 @@ export async function uploadAll(client: R2Client, rootDir: string, options: {
     let nextManifest: StateManifest;
     if (base) {
       const deleted = Object.keys(base.files).filter(rel => shouldSyncRelPath(rel) && !presentSet.has(rel)).sort();
-      guardBaseDeletions(base.files, deleted);
+      guardBaseDeletions(base.files, deleted, existing ? effective : undefined, presentSet);
       nextManifest = {
         version: 2,
         updatedAt: Date.now(),
@@ -1527,7 +1607,11 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
   const dirty = new Set<string>();
   let uploadedTotal = 0;
   let errorCount = 0;
+  let sweepErrorCount = 0;
   let lastError: string | null = null;
+  let lastSweepError: string | null = null;
+  let lastSweepOk: boolean | null = null;
+  let lastSweepAt: number | null = null;
   let lastSyncedAt = Date.now();
   let manifestDirty = false;
   let stopping = false;
@@ -1537,10 +1621,14 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
 
   const persistStatus = () =>
     writeStatus(config.statusPath, {
-      ok: errorCount === 0 || Date.now() - lastSyncedAt < 180_000,
+      ok: lastSweepOk !== false && (errorCount === 0 || Date.now() - lastSyncedAt < 180_000),
       version: current!.manifest.version,
       baseId: current!.manifest.base?.id ?? null,
       lastSyncedAt,
+      lastSweepAt,
+      lastSweepOk,
+      lastSweepError,
+      sweepErrorCount,
       pendingCount: dirty.size,
       uploadedTotal,
       errorCount,
@@ -1564,6 +1652,9 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
           current = { manifest: res.manifest, etag: res.etag };
           uploadedTotal += res.uploaded;
           lastSyncedAt = Date.now();
+          lastSweepAt = lastSyncedAt;
+          lastSweepOk = true;
+          lastSweepError = null;
           lastError = null;
           dirty.clear();
           manifestDirty = false;
@@ -1576,16 +1667,49 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
 
         for (let casAttempt = 0; casAttempt < 6; casAttempt++) {
           const manifest = current!.manifest;
+          const prevEffective = effectiveFilesOf(manifest);
           const updatedOverlay: Record<string, ManifestEntry> = { ...manifest.files };
           const deletedSet = new Set(manifest.deleted ?? []);
           const baseFiles = manifest.base?.files;
           let changed = 0;
           const failedRels: string[] = [];
+          const liveRels: string[] = [];
+          const recordDeleted = (rel: string) => {
+            if ((CRITICAL_BASE_FILES as readonly string[]).includes(rel)) {
+              const reason = `r2_refused_critical_file_missing:${rel}`;
+              errorCount++;
+              lastError = reason;
+              lastSweepOk = false;
+              lastSweepError = reason;
+              console.error(JSON.stringify({ event: "r2_sync_error", fullSweep: false, reason }));
+              return;
+            }
+            if (Object.prototype.hasOwnProperty.call(updatedOverlay, rel)) {
+              delete updatedOverlay[rel];
+              changed++;
+            }
+            if (baseFiles?.[rel] && !deletedSet.has(rel)) {
+              deletedSet.add(rel);
+              changed++;
+            }
+          };
 
           await runPool(batch, 8, async rel => {
             const fullPath = resolveLocalPath(rootDir, rel);
-            const st = await lstat(fullPath).catch(() => null);
-            if (!st || !st.isFile() || st.isSymbolicLink()) return;
+            let st;
+            try {
+              st = await lstat(fullPath);
+            } catch (err) {
+              if (isEnoent(err)) {
+                recordDeleted(rel);
+                return;
+              }
+              failedRels.push(rel);
+              lastError = err instanceof Error ? err.message.slice(0, 120) : "stat_error";
+              errorCount++;
+              return;
+            }
+            if (!st.isFile() || st.isSymbolicLink()) return;
 
             const baseEntry = baseFiles?.[rel];
             const prev = Object.prototype.hasOwnProperty.call(updatedOverlay, rel)
@@ -1595,7 +1719,13 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
             try {
               if (st.size > STREAM_HASH_THRESHOLD_BYTES) {
                 const meta = await readLocalMeta(fullPath);
-                if (meta === null) return;
+                if (meta === null) {
+                  // File vanished or stopped being a regular file after lstat; record deletion if gone.
+                  const gone = await lstat(fullPath).then(() => false, err => isEnoent(err));
+                  if (gone) recordDeleted(rel);
+                  return;
+                }
+                liveRels.push(rel);
                 if (baseEntry && baseEntry.sha256 === meta.sha256 && baseEntry.size === meta.size && baseEntry.mode === meta.mode) {
                   if (deletedSet.delete(rel)) changed++;
                   if (Object.prototype.hasOwnProperty.call(updatedOverlay, rel)) {
@@ -1614,7 +1744,12 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
               }
 
               const item = await readLocalEntry(fullPath);
-              if (item === null) return;
+              if (item === null) {
+                const gone = await lstat(fullPath).then(() => false, err => isEnoent(err));
+                if (gone) recordDeleted(rel);
+                return;
+              }
+              liveRels.push(rel);
               if (baseEntry && baseEntry.sha256 === item.entry.sha256 && baseEntry.size === item.entry.size && baseEntry.mode === item.entry.mode) {
                 if (deletedSet.delete(rel)) changed++;
                 if (Object.prototype.hasOwnProperty.call(updatedOverlay, rel)) {
@@ -1632,6 +1767,10 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
               uploadedTotal++;
               changed++;
             } catch (err) {
+              if (isEnoent(err)) {
+                recordDeleted(rel);
+                return;
+              }
               failedRels.push(rel);
               lastError = err instanceof Error ? err.message.slice(0, 120) : "upload_error";
               errorCount++;
@@ -1645,6 +1784,23 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
             const nextManifest: StateManifest = manifest.version === 2 && manifest.base
               ? { version: 2, updatedAt: Date.now(), base: manifest.base, files: sorted, deleted: [...deletedSet].sort() }
               : { version: 1, updatedAt: Date.now(), files: sorted };
+            if (nextManifest.base) {
+              try {
+                guardBaseDeletions(
+                  nextManifest.base.files,
+                  nextManifest.deleted ?? [],
+                  prevEffective,
+                  new Set(Object.keys(effectiveFilesOf(nextManifest))),
+                );
+              } catch (guardErr) {
+                // Preserve live edits from this batch without spin-retrying the refused deletions;
+                // flag sweep health degraded until a clean full sweep reconciles disk state.
+                for (const rel of liveRels) dirty.add(rel);
+                lastSweepOk = false;
+                lastSweepError = guardErr instanceof Error ? guardErr.message.slice(0, 120) : "guard_refused";
+                throw guardErr;
+              }
+            }
             try {
               const nextEtag = await client.writeManifest(nextManifest, current!.etag);
               current = { manifest: nextManifest, etag: nextEtag };
@@ -1669,7 +1825,12 @@ async function watchLoop(client: R2Client, config: R2Config, rootDir: string): P
       } catch (err) {
         errorCount++;
         lastError = err instanceof Error ? err.message.slice(0, 120) : "sync_error";
-        console.error(JSON.stringify({ event: "r2_sync_error", reason: lastError }));
+        if (fullSweep) {
+          sweepErrorCount++;
+          lastSweepOk = false;
+          lastSweepError = lastError;
+        }
+        console.error(JSON.stringify({ event: "r2_sync_error", fullSweep, reason: lastError }));
         await persistStatus();
       } finally {
         if (!stopping && dirty.size > 0 && debounceTimer === null) {

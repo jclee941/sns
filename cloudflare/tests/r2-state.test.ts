@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   effectiveFilesOf,
   gcBlobs,
+  isRotatingRelPath,
   isTopLevelCritical,
   normalizeStrongEtag,
   R2Client,
@@ -94,6 +95,7 @@ describe("r2-state", () => {
     expect(shouldSyncRelPath("runtime/review-generation.lock")).toBe(false);
     expect(shouldSyncRelPath("runtime/runtime.env.flock")).toBe(false);
     expect(shouldSyncRelPath("runtime/publish.queue/00001.comments.ticket")).toBe(false);
+    expect(shouldSyncRelPath("runtime/publish.queue/00001.comments.gate")).toBe(false);
     expect(shouldSyncRelPath("runtime/publish.queue/allocator")).toBe(false);
     expect(shouldSyncRelPath("runtime/publish.queue/turnstile")).toBe(false);
     expect(shouldSyncRelPath("runtime/publish.queue/priority")).toBe(false);
@@ -128,11 +130,29 @@ describe("r2-state", () => {
     expect(shouldSyncRelPath("runtime/runtime.env.tmp")).toBe(false);
     expect(shouldSyncRelPath("other/secret")).toBe(false);
 
-    // P2-2 critical real-time Chromium cookie paths
+    // P2-2 critical real-time Chromium cookie paths vs sweep-only high-churn stores
     expect(isTopLevelCritical("session-browser/Default/Network/Cookies")).toBe(true);
     expect(isTopLevelCritical("session-browser/Default/Network/Cookies-journal")).toBe(true);
     expect(isTopLevelCritical("session-browser/Default/Network/Network Persistent State")).toBe(true);
+    expect(isTopLevelCritical("data/threads-webhooks/abc.json")).toBe(true);
+    expect(isTopLevelCritical("session-browser/Default/Local Storage/leveldb/000001.ldb")).toBe(false);
+    expect(isTopLevelCritical("session-browser/Default/Session Storage/000001.ldb")).toBe(false);
+    expect(isTopLevelCritical("session-browser/Default/Sessions/Tabs_123")).toBe(false);
+    expect(isTopLevelCritical("data/scheduler-outcomes/comments.json")).toBe(false);
+    expect(isTopLevelCritical("runtime/publish.queue/sequence")).toBe(false);
     expect(isTopLevelCritical("data/reciprocity-1.json.lock/owner.json")).toBe(false);
+    expect(isRotatingRelPath("data/threads-webhooks/abc.json")).toBe(true);
+    expect(isRotatingRelPath("data/persona-private/persona-evidence/x.json")).toBe(true);
+    expect(isRotatingRelPath("session-browser/Default/Local Storage/leveldb/000001.ldb")).toBe(true);
+    expect(isRotatingRelPath("session-browser/Default/Session Storage/000001.ldb")).toBe(true);
+    expect(isRotatingRelPath("session-browser/Default/Sessions/Tabs_1")).toBe(true);
+    expect(isRotatingRelPath("session-browser/PKIMetadata/1863/x")).toBe(true);
+    expect(isRotatingRelPath("session-browser/Default/Cookies")).toBe(false);
+    expect(isRotatingRelPath("session-browser/Default/Network/Cookies")).toBe(false);
+    expect(isRotatingRelPath("session-browser/Default/Preferences")).toBe(false);
+    expect(isRotatingRelPath("session-browser/Local State")).toBe(false);
+    expect(isRotatingRelPath("data/drafts/a.json")).toBe(false);
+    expect(isRotatingRelPath("runtime/runtime.env")).toBe(false);
   });
 
   test("signs S3 SigV4 requests deterministically including If-Match", () => {
@@ -516,5 +536,126 @@ describe("r2-state", () => {
     });
     // Codepoint order: '-' (45) < 'Z' (90) < '_' (95) < 'a' (97), unlike localeCompare where 'a' < 'Z'.
     expect(signed.url.split("?")[1]).toBe("-k=4&Z=2&_k=3&a=1");
+  });
+
+  test("deletion guard allows retention pruning in rotating dirs while blocking durable or sudden mass wipes", async () => {
+    const { server } = createMockR2Server();
+    const src = await mkdtemp(join(tmpdir(), "sns-r2-rot-src-"));
+    try {
+      await mkdir(join(src, "seal"), { recursive: true });
+      await mkdir(join(src, "runtime"), { recursive: true });
+      await mkdir(join(src, "data/drafts"), { recursive: true });
+      await mkdir(join(src, "data/threads-webhooks"), { recursive: true });
+      await mkdir(join(src, "data/persona-private/persona-evidence"), { recursive: true });
+      await mkdir(join(src, "session-browser/Default/Local Storage/leveldb"), { recursive: true });
+
+      await writeFile(join(src, "seal/cutover.sealed"), "sealed\n");
+      await writeFile(join(src, "runtime/runtime.env"), "SNS=1\n");
+      for (let i = 0; i < 12; i++) {
+        await writeFile(join(src, `data/drafts/d${i}.json`), `{"id":${i}}`);
+      }
+      // 60 rotating files in base (exceeds 25% & 50% of total base once pruned).
+      for (let i = 0; i < 40; i++) {
+        await writeFile(join(src, `data/threads-webhooks/w${i}.json`), `{"w":${i}}`);
+      }
+      for (let i = 0; i < 15; i++) {
+        await writeFile(join(src, `data/persona-private/persona-evidence/e${i}.json`), `{"e":${i}}`);
+      }
+      for (let i = 0; i < 5; i++) {
+        await writeFile(join(src, `session-browser/Default/Local Storage/leveldb/00000${i}.ldb`), `ldb-${i}`);
+      }
+
+      const client = new R2Client({
+        accountId: "test",
+        bucket: "sns-state",
+        accessKeyId: "ak",
+        secretAccessKey: "sk",
+        prefix: "sns-rot",
+        endpoint: server.url.origin,
+        statusPath: join(src, "status.json"),
+      });
+
+      await seedBase(client, src, { baseId: "base-rot-1" });
+
+      // Simulate gradual retention pruning of >80% of rotating base files (0 durable files lost).
+      for (let i = 0; i < 38; i++) await rm(join(src, `data/threads-webhooks/w${i}.json`));
+      for (let i = 0; i < 14; i++) await rm(join(src, `data/persona-private/persona-evidence/e${i}.json`));
+      for (let i = 0; i < 4; i++) await rm(join(src, `session-browser/Default/Local Storage/leveldb/00000${i}.ldb`));
+
+      const swept = await uploadAll(client, src, { trustStatCache: false });
+      expect(swept.manifest.deleted?.length).toBe(56);
+
+      // Mass-wiping durable files (drafts) must still fail closed with r2_refused_mass_deletion.
+      for (let i = 0; i < 12; i++) await rm(join(src, `data/drafts/d${i}.json`));
+      await expect(uploadAll(client, src, { trustStatCache: false })).rejects.toThrow("r2_refused_mass_deletion:12");
+    } finally {
+      await server.stop(true);
+      await rm(src, { recursive: true, force: true });
+    }
+  });
+
+  test("deletion guard refuses a sudden single-commit wipe of >50% of >=500 live rotating files", async () => {
+    const { server } = createMockR2Server();
+    const src = await mkdtemp(join(tmpdir(), "sns-r2-wipe-src-"));
+    try {
+      await mkdir(join(src, "seal"), { recursive: true });
+      await mkdir(join(src, "runtime"), { recursive: true });
+      await mkdir(join(src, "data/threads-webhooks"), { recursive: true });
+      await writeFile(join(src, "seal/cutover.sealed"), "sealed\n");
+      await writeFile(join(src, "runtime/runtime.env"), "SNS=1\n");
+      for (let i = 0; i < 520; i++) {
+        await writeFile(join(src, `data/threads-webhooks/w${i}.json`), `{"w":${i}}`);
+      }
+
+      const client = new R2Client({
+        accountId: "test",
+        bucket: "sns-state",
+        accessKeyId: "ak",
+        secretAccessKey: "sk",
+        prefix: "sns-wipe",
+        endpoint: server.url.origin,
+        statusPath: join(src, "status.json"),
+      });
+
+      await seedBase(client, src, { baseId: "base-wipe-1" });
+      for (let i = 0; i < 400; i++) await rm(join(src, `data/threads-webhooks/w${i}.json`));
+      await expect(uploadAll(client, src, { trustStatCache: false })).rejects.toThrow("r2_refused_mass_deletion:400");
+    } finally {
+      await server.stop(true);
+      await rm(src, { recursive: true, force: true });
+    }
+  });
+
+  test("putBlobFile fails fast on ENOENT without retrying", async () => {
+    let calls = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch() { calls++; return new Response("ok"); },
+    });
+    const dir = await mkdtemp(join(tmpdir(), "sns-r2-enoent-"));
+    try {
+      const client = new R2Client({
+        accountId: "test",
+        bucket: "sns-state",
+        accessKeyId: "ak",
+        secretAccessKey: "sk",
+        prefix: "sns-enoent",
+        endpoint: server.url.origin,
+        statusPath: join(dir, "status.json"),
+      });
+      const missingPath = join(dir, "vanished.ldb");
+      let caught: unknown;
+      try {
+        await client.putBlobFile(missingPath);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as NodeJS.ErrnoException).code).toBe("ENOENT");
+      expect(calls).toBe(0);
+    } finally {
+      await server.stop(true);
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

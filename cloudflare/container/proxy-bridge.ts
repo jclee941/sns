@@ -1,7 +1,7 @@
 // Authenticated upstream proxy bridge with strict fail-closed behavior.
 // - SOCKS5 (no-auth, localhost only) -> upstream RFC1929 SOCKS5 (preserves ATYP=0x03 domains for remote DNS)
 // - HTTP/HTTPS CONNECT (no-auth, localhost only) -> upstream authenticated HTTP proxy
-// - Health endpoint on 127.0.0.1:8119/health verifying exit country === "KR" via ipinfo.io (60s cache)
+// - Health endpoint on 127.0.0.1:8119/health verifying exit country === "KR" via Cloudflare trace (+ ipinfo.io fallback, 5m cache)
 import { BlockList, connect, createServer, isIP, type Socket } from "node:net";
 
 const PRIVATE_IPV4 = new BlockList();
@@ -52,11 +52,64 @@ function isDisallowedHostOrIp(host: string): boolean {
 function healthProbeAuthority(healthUrl: string): { readonly host: string; readonly port: string } | null {
   try {
     const parsed = new URL(healthUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
     const port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
-    return { host: parsed.hostname.toLowerCase(), port };
+    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return { host, port };
   } catch {
     return null;
   }
+}
+
+const DEFAULT_HEALTH_URLS = [
+  "https://cloudflare.com/cdn-cgi/trace",
+  "https://ipinfo.io/json",
+] as const;
+
+export interface ParsedHealthProbe {
+  readonly country: string;
+  readonly region?: string;
+  readonly city?: string;
+  readonly org?: string;
+  readonly timezone?: string;
+  readonly colo?: string;
+}
+
+export function parseHealthProbeBody(bodyText: string, contentType = ""): ParsedHealthProbe | null {
+  const trimmed = bodyText.trim();
+  if (!trimmed) return null;
+  if (contentType.toLowerCase().includes("json") || trimmed.startsWith("{")) {
+    try {
+      const data = JSON.parse(trimmed) as Record<string, unknown>;
+      const country = typeof data["country"] === "string" ? data["country"].trim().toUpperCase() : "";
+      if (!/^[A-Z]{2}$/.test(country) || country === "XX") return null;
+      return {
+        country,
+        ...(typeof data["region"] === "string" && data["region"] ? { region: data["region"] } : {}),
+        ...(typeof data["city"] === "string" && data["city"] ? { city: data["city"] } : {}),
+        ...(typeof data["org"] === "string" && data["org"] ? { org: data["org"] } : {}),
+        ...(typeof data["timezone"] === "string" && data["timezone"] ? { timezone: data["timezone"] } : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+  // Parse Cloudflare /cdn-cgi/trace key=value lines (loc=KR, colo=HKG, ...).
+  let loc = "";
+  let colo = "";
+  for (const line of trimmed.split(/\r?\n/)) {
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    const val = line.slice(eq + 1).trim();
+    if (key === "loc") loc = val.toUpperCase();
+    else if (key === "colo") colo = val;
+  }
+  if (!/^[A-Z]{2}$/.test(loc) || loc === "XX") return null;
+  return {
+    country: loc,
+    ...(colo ? { colo } : {}),
+  };
 }
 
 export interface ProxyBridgeConfig {
@@ -71,8 +124,10 @@ export interface ProxyBridgeConfig {
   readonly upstreamPass: string;
   readonly requiredCountry: string;
   readonly healthUrl: string;
+  readonly healthUrls: readonly string[];
   readonly healthCacheOkMs: number;
   readonly healthCacheFailMs: number;
+  readonly healthPollIntervalMs: number;
   readonly connectTimeoutMs: number;
 }
 
@@ -83,6 +138,8 @@ export interface HealthSnapshot {
   readonly city?: string;
   readonly org?: string;
   readonly timezone?: string;
+  readonly colo?: string;
+  readonly probe?: string;
   readonly reason?: string;
   readonly checkedAt: number;
 }
@@ -95,6 +152,8 @@ export function loadProxyConfig(env: Readonly<Record<string, string | undefined>
     const min = allowZero ? 0 : 1;
     return Number.isInteger(parsed) && parsed >= min && parsed <= 65535 ? parsed : -1;
   };
+  const explicitHealthUrl = (env["SNS_PROXY_HEALTH_URL"] ?? "").trim();
+  const healthUrls = explicitHealthUrl ? [explicitHealthUrl] : [...DEFAULT_HEALTH_URLS];
   return {
     listenHost: env["SNS_PROXY_LISTEN_HOST"] || "127.0.0.1",
     socksPort: num("SNS_PROXY_SOCKS_PORT", 1080, true),
@@ -106,9 +165,11 @@ export function loadProxyConfig(env: Readonly<Record<string, string | undefined>
     upstreamUser: env["SNS_UPSTREAM_PROXY_USER"] ?? "",
     upstreamPass: env["SNS_UPSTREAM_PROXY_PASS"] ?? "",
     requiredCountry: (env["SNS_PROXY_REQUIRED_COUNTRY"] ?? "KR").trim().toUpperCase(),
-    healthUrl: env["SNS_PROXY_HEALTH_URL"] || "https://ipinfo.io/json",
-    healthCacheOkMs: 60_000,
-    healthCacheFailMs: 10_000,
+    healthUrl: healthUrls[0]!,
+    healthUrls,
+    healthCacheOkMs: 300_000,
+    healthCacheFailMs: 15_000,
+    healthPollIntervalMs: 300_000,
     connectTimeoutMs: 15_000,
   };
 }
@@ -285,7 +346,10 @@ export interface RunningProxyBridge {
 export function startProxyBridge(config: ProxyBridgeConfig): RunningProxyBridge {
   const configured = isUpstreamConfigured(config);
   const authHeader = `Basic ${Buffer.from(`${config.upstreamUser}:${config.upstreamPass}`, "utf8").toString("base64")}`;
-  const probeAuth = healthProbeAuthority(config.healthUrl);
+  const probeUrls = config.healthUrls.length > 0 ? config.healthUrls : [config.healthUrl];
+  const probeAuths = probeUrls
+    .map(healthProbeAuthority)
+    .filter((item): item is { readonly host: string; readonly port: string } => item !== null);
   const stats = {
     socksConnections: 0,
     httpConnections: 0,
@@ -456,20 +520,22 @@ export function startProxyBridge(config: ProxyBridgeConfig): RunningProxyBridge 
       }
       const method = match[1]!;
       const target = match[2]!;
-      // Allow health probe to hit upstream even during mismatch recovery; block other clients on mismatch.
+      // Allow health probes to hit upstream even during mismatch recovery; block other clients on mismatch.
       const isHealthProbeTarget = (() => {
-        if (!probeAuth) return false;
+        if (probeAuths.length === 0) return false;
         if (method === "CONNECT") {
           const lastColon = target.lastIndexOf(":");
           if (lastColon <= 0) return false;
           const h = target.slice(0, lastColon).replace(/^\[|\]$/g, "").toLowerCase();
           const p = target.slice(lastColon + 1);
-          return h === probeAuth.host && p === probeAuth.port;
+          return probeAuths.some(auth => h === auth.host && p === auth.port);
         }
         try {
           const u = new URL(target);
+          if (u.protocol !== "http:" && u.protocol !== "https:") return false;
           const p = u.port || (u.protocol === "https:" ? "443" : "80");
-          return u.hostname.toLowerCase() === probeAuth.host && p === probeAuth.port;
+          const h = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+          return probeAuths.some(auth => h === auth.host && p === auth.port);
         } catch {
           return false;
         }
@@ -574,36 +640,53 @@ export function startProxyBridge(config: ProxyBridgeConfig): RunningProxyBridge 
       if (!configured) {
         return (cachedHealth = { ok: false, reason: "upstream_proxy_not_configured", checkedAt: Date.now() });
       }
+      const proxyUrl = `http://${config.listenHost}:${actualHttpPort()}`;
+      const perProbeTimeoutMs = probeUrls.length > 1 ? 6_000 : 12_000;
+      let lastReason = "probe_failed";
       try {
-        const proxyUrl = `http://${config.listenHost}:${actualHttpPort()}`;
-        const response = await fetch(config.healthUrl, {
-          proxy: proxyUrl,
-          signal: AbortSignal.timeout(12_000),
-          headers: { accept: "application/json" },
-        });
-        if (!response.ok) {
-          return (cachedHealth = { ok: false, reason: `ipinfo_http_${response.status}`, checkedAt: Date.now() });
+        for (const probeUrl of probeUrls) {
+          let probeHost = "probe";
+          try { probeHost = new URL(probeUrl).hostname; } catch { /* keep default */ }
+          try {
+            const response = await fetch(probeUrl, {
+              proxy: proxyUrl,
+              redirect: "manual",
+              signal: AbortSignal.timeout(perProbeTimeoutMs),
+              headers: { accept: "application/json, text/plain;q=0.9" },
+            });
+            if (!response.ok) {
+              await response.body?.cancel().catch(() => {});
+              lastReason = `probe_http_${response.status}`;
+              continue;
+            }
+            const parsed = parseHealthProbeBody(await response.text(), response.headers.get("content-type") ?? "");
+            if (parsed === null) {
+              lastReason = "probe_invalid_response";
+              continue;
+            }
+            const mismatch = config.requiredCountry !== "" && parsed.country !== config.requiredCountry;
+            if (mismatch) countryMismatchLatched = true;
+            else countryMismatchLatched = false;
+            const snapshot: HealthSnapshot = {
+              ok: !mismatch,
+              country: parsed.country,
+              ...(parsed.region ? { region: parsed.region } : {}),
+              ...(parsed.city ? { city: parsed.city } : {}),
+              ...(parsed.org ? { org: parsed.org } : {}),
+              ...(parsed.timezone ? { timezone: parsed.timezone } : {}),
+              ...(parsed.colo ? { colo: parsed.colo } : {}),
+              probe: probeHost,
+              ...(mismatch ? { reason: `country_mismatch:${parsed.country}` } : {}),
+              checkedAt: Date.now(),
+            };
+            // Never fall back to another probe on an authoritative country_mismatch response.
+            cachedHealth = snapshot;
+            return snapshot;
+          } catch (err) {
+            lastReason = err instanceof Error ? err.name : "probe_failed";
+          }
         }
-        const data = (await response.json()) as Record<string, unknown>;
-        const country = typeof data["country"] === "string" ? data["country"].toUpperCase() : "";
-        const mismatch = config.requiredCountry !== "" && country !== config.requiredCountry;
-        if (mismatch) countryMismatchLatched = true;
-        else countryMismatchLatched = false;
-        const snapshot: HealthSnapshot = {
-          ok: !mismatch,
-          country,
-          ...(typeof data["region"] === "string" ? { region: data["region"] } : {}),
-          ...(typeof data["city"] === "string" ? { city: data["city"] } : {}),
-          ...(typeof data["org"] === "string" ? { org: data["org"] } : {}),
-          ...(typeof data["timezone"] === "string" ? { timezone: data["timezone"] } : {}),
-          ...(mismatch ? { reason: `country_mismatch:${country}` } : {}),
-          checkedAt: Date.now(),
-        };
-        cachedHealth = snapshot;
-        return snapshot;
-      } catch (err) {
-        const reason = err instanceof Error ? err.name : "probe_failed";
-        return (cachedHealth = { ok: false, reason, checkedAt: Date.now() });
+        return (cachedHealth = { ok: false, reason: lastReason, checkedAt: Date.now() });
       } finally {
         inFlightHealth = null;
       }
@@ -639,7 +722,7 @@ export function startProxyBridge(config: ProxyBridgeConfig): RunningProxyBridge 
   });
 
   const healthTimer = configured
-    ? setInterval(() => void probeHealth(true), 60_000)
+    ? setInterval(() => void probeHealth(true), config.healthPollIntervalMs)
     : null;
   healthTimer?.unref();
 

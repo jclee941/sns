@@ -1,4 +1,5 @@
 // Minimal standby HTTP server used before cutover (never touches Threads, Slack, or schedulers).
+import { parseHealthProbeBody } from "./proxy-bridge";
 import { effectiveFilesOf, loadR2Config, R2Client } from "./r2-state";
 
 const port = Number(process.env["SNS_AUTH_PORT"] ?? "8790");
@@ -21,16 +22,20 @@ Bun.serve({
         checks["proxy"] = { ok: false, error: err instanceof Error ? err.name : "failed" };
       }
       try {
-        const res = await fetch("https://ipinfo.io/json", {
+        const res = await fetch("https://cloudflare.com/cdn-cgi/trace", {
           proxy: "http://127.0.0.1:8118",
           signal: AbortSignal.timeout(15_000),
         });
-        const data = (await res.json()) as Record<string, unknown>;
+        let parsed = null;
+        if (res.ok) {
+          parsed = parseHealthProbeBody(await res.text(), res.headers.get("content-type") ?? "");
+        } else {
+          await res.body?.cancel().catch(() => {});
+        }
         checks["bunFetchProxy"] = {
           httpStatus: res.status,
-          country: data["country"],
-          org: data["org"],
-          city: data["city"],
+          country: parsed?.country ?? null,
+          colo: parsed?.colo ?? null,
         };
       } catch (err) {
         checks["bunFetchProxy"] = { ok: false, error: err instanceof Error ? err.name : "failed" };
@@ -54,6 +59,7 @@ Bun.serve({
       } else {
         try {
           const res = await fetch(`${llmBase}/models`, { signal: AbortSignal.timeout(8_000) });
+          await res.body?.cancel().catch(() => {});
           checks["llm"] = { reachable: true, httpStatus: res.status };
         } catch (err) {
           checks["llm"] = { reachable: false, error: err instanceof Error ? err.name : "failed" };
