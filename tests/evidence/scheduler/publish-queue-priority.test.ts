@@ -1,7 +1,23 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { watch } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createTempDir, removeTempDir } from "../shared/temp-dir";
+
+async function waitGatesCleared(queueDir: string): Promise<void> {
+  const hasGates = async () => (await readdir(queueDir)).some(name => name.endsWith(".gate"));
+  if (!(await hasGates())) return;
+  const cleared = Promise.withResolvers<void>();
+  const watcher = watch(queueDir, () => {
+    void hasGates().then(present => { if (!present) cleared.resolve(); }, cleared.reject);
+  });
+  try {
+    if (!(await hasGates())) return;
+    await cleared.promise;
+  } finally {
+    watcher.close();
+  }
+}
 
 const fixture = join(import.meta.dir, "publish-queue-fixture.ts");
 async function world() {
@@ -24,7 +40,7 @@ async function world() {
     const expectBytes = async (bytes: string) => { for (const byte of bytes) expect(await next()).toBe(byte); };
     return { expectBytes, proc, release: async () => { proc.stdin.end(); expect(await proc.exited).toBe(0); } };
   };
-  return { waiter, order: () => readFile(`${lock}.order`, "utf8"), async [Symbol.asyncDispose]() {
+  return { dir, waiter, order: () => readFile(`${lock}.order`, "utf8"), async [Symbol.asyncDispose]() {
     for (const proc of children) if (proc.exitCode === null) proc.kill("SIGKILL");
     await Promise.all(children.map(proc => proc.exited));
     await removeTempDir(dir);
@@ -100,4 +116,46 @@ test("a killed comments waiter does not hold back the job behind it", async () =
   await holder.release();
   await waiting.expectBytes("GI"); await waiting.release();
   expect(await w.order()).toBe("exchange\ninvitations\n");
+});
+
+test("consecutive queued priority jobs both run ahead of a waiting non-priority head without priority inversion", async () => {
+  await using w = await world();
+  const holder = w.waiter("invitations"); await holder.expectBytes(HOLDER);
+  const waiting = w.waiter("followers"); await waiting.expectBytes("T");
+  const refresh = w.waiter("web-session-refresh"); await refresh.expectBytes("TG");
+  const comments = w.waiter("comments"); await comments.expectBytes("T");
+  // Wait deterministically via fs.watch until comments completes Phase-1 gate admission (`.gate` unlinked) before releasing holder.
+  const queueDir = join(w.dir, "publish.queue");
+  await waitGatesCleared(queueDir);
+  expect((await readdir(queueDir)).filter(name => name.endsWith(".gate"))).toEqual([]);
+
+  await holder.release();
+  await refresh.expectBytes("I");
+  await waiting.expectBytes("G");
+  // A third priority job arriving AFTER followers claimed the turnstile must wait behind followers (no starvation).
+  const late = w.waiter("deal-collect"); await late.expectBytes("T");
+  await refresh.release();
+  // Comments already passed the gate before followers took turnstile, so comments runs before followers!
+  await comments.expectBytes("GI");
+  expect(await w.order()).toBe("invitations\nweb-session-refresh\ncomments\n");
+  await comments.release();
+  await waiting.expectBytes("I"); await waiting.release();
+  await late.expectBytes("GI"); await late.release();
+  expect(await w.order()).toBe("invitations\nweb-session-refresh\ncomments\nfollowers\ndeal-collect\n");
+});
+
+test("a killed first priority waiter does not block the second priority waiter or non-priority jobs", async () => {
+  await using w = await world();
+  const holder = w.waiter("invitations"); await holder.expectBytes(HOLDER);
+  const waiting = w.waiter("followers"); await waiting.expectBytes("T");
+  const refresh = w.waiter("web-session-refresh"); await refresh.expectBytes("TG");
+  const comments = w.waiter("comments"); await comments.expectBytes("T");
+  const queueDir = join(w.dir, "publish.queue");
+  await waitGatesCleared(queueDir);
+  refresh.proc.kill("SIGKILL"); await refresh.proc.exited;
+  await comments.expectBytes("G");
+  await holder.release();
+  await comments.expectBytes("I"); await comments.release();
+  await waiting.expectBytes("GI"); await waiting.release();
+  expect(await w.order()).toBe("invitations\ncomments\nfollowers\n");
 });

@@ -60,8 +60,13 @@
 
 오버레이 파일은 `blobs/<sha256>` 불변 키로 업로드되며 `manifest.json`의 `files[rel].blob`에 해시가 기록됩니다(기존 `files/<rel>` 레거시 항목도 복원 하위호환 유지). 중단된 플러시·`SIGKILL`이 발생해도 커밋된 `manifest.json`의 기존 blob은 덮어쓰지 않습니다.
 
+- `r2-sync` 워처는 쿠키·설정·초안·웹훅 등 핵심 경로만 2초 디바운스로 즉시 반영(삭제 `ENOENT` 포함)하고, 고빈도 순환 경로(`Local Storage/leveldb`, `Session Storage`, `Sessions*`, `scheduler-outcomes`, `publish.queue/sequence`)는 60초 전체 스윕과 종료 `flush`에서 정리합니다. 대량 삭제 가드는 필수 파일 및 내구성 베이스 파일의 누적 손실과 단일 커밋 50% 초과 급감을 차단하되 순환 보존 디렉터리(`threads-webhooks`, `persona-evidence`, `session-browser`)의 정상 만료는 허용하며, 스윕 실패 상태(`lastSweepOk`/`lastSweepError`)를 `/run/sns-r2-status.json`에 분리 노출합니다.
 - `r2-sync` 워처는 1시간 주기로 `gcBlobs`(`r2-state.ts gc`, 회당 최대 5,000건·`SIGTERM` 시 즉시 중단)를 `syncChain` 안에서 직렬 실행해 현재 `manifest.json`에서 참조하지 않고 24시간 유예가 지난 고아 `blobs/*` 객체만 안전하게 삭제합니다. 운영 컨테이너가 실행 중일 때는 별도 수동 `r2-state.ts gc`를 동시에 실행하지 마십시오.
 - **주의**: R2 버킷에 `blobs/` 대상 단순 기간 만료 라이프사이클 규칙(예: 7일 후 삭제)을 설정하지 마십시오. 장기 미변경 파일(`runtime.env`, `drafts/*`, `review-assets/*`)의 유효 blob까지 삭제되어 다음 복원이 `r2_object_missing`으로 실패합니다.
+
+## 상류 프록시 헬스 프로브
+
+`proxy-bridge`의 `127.0.0.1:8119/health`는 기본값으로 `https://cloudflare.com/cdn-cgi/trace`(우선) → `https://ipinfo.io/json`(429/5xx 등 일시 장애 시 폴백) 순서로 5분 캐시/주기로 출구 국가(`KR`)를 검증합니다. `SNS_PROXY_HEALTH_URL`을 명시하면 해당 단일 URL만 사용하며, 출구 국가 불일치(`country_mismatch`) 응답에는 폴백하지 않고 fail-closed 래치를 유지합니다.
 
 ## WAF / Security Level 예외 규칙
 

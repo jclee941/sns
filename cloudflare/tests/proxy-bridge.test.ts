@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createServer, connect, type Socket } from "node:net";
-import { isDisallowedConnectTarget, isUpstreamConfigured, loadProxyConfig, rewriteHttpProxyRequest, startProxyBridge, type RunningProxyBridge } from "../container/proxy-bridge";
+import {
+  isDisallowedConnectTarget,
+  isUpstreamConfigured,
+  loadProxyConfig,
+  parseHealthProbeBody,
+  rewriteHttpProxyRequest,
+  startProxyBridge,
+  type RunningProxyBridge,
+} from "../container/proxy-bridge";
 
 const closers: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -282,7 +290,7 @@ describe("proxy-bridge", () => {
     // Transient 429 must NOT unlatch country_mismatch blocking on external CONNECT.
     const h2 = await fetch(`http://127.0.0.1:${bridge.healthPort}/health?fresh=1`);
     expect(h2.status).toBe(503);
-    expect(((await h2.json()) as { reason?: string }).reason).toBe("ipinfo_http_429");
+    expect(((await h2.json()) as { reason?: string }).reason).toBe("probe_http_429");
     const blocked = await new Promise<string>((resolve, reject) => {
       const s = connect({ host: "127.0.0.1", port: bridge.httpPort }, () => {
         s.write("CONNECT example.kr:443 HTTP/1.1\r\nHost: example.kr:443\r\n\r\n");
@@ -298,5 +306,126 @@ describe("proxy-bridge", () => {
     const h3 = await fetch(`http://127.0.0.1:${bridge.healthPort}/health?fresh=1`);
     expect(h3.status).toBe(200);
     expect(((await h3.json()) as { country?: string }).country).toBe("KR");
+  });
+
+  test("parses Cloudflare cdn-cgi/trace and JSON health bodies and uses trace-first fallback defaults", () => {
+    const cfg = loadProxyConfig({});
+    expect(cfg.healthUrls).toEqual([
+      "https://cloudflare.com/cdn-cgi/trace",
+      "https://ipinfo.io/json",
+    ]);
+    expect(cfg.healthCacheOkMs).toBe(300_000);
+    expect(cfg.healthPollIntervalMs).toBe(300_000);
+
+    const explicit = loadProxyConfig({ SNS_PROXY_HEALTH_URL: "http://127.0.0.1:9999/trace" });
+    expect(explicit.healthUrls).toEqual(["http://127.0.0.1:9999/trace"]);
+
+    expect(parseHealthProbeBody("fl=123\nh=cloudflare.com\ncolo=HKG\nloc=kr\nwarp=off\n", "text/plain")).toEqual({
+      country: "KR",
+      colo: "HKG",
+    });
+    expect(parseHealthProbeBody('{"country":"kr","region":"Seoul","city":"Seoul","org":"AS4766"}', "application/json")).toEqual({
+      country: "KR",
+      region: "Seoul",
+      city: "Seoul",
+      org: "AS4766",
+    });
+    expect(parseHealthProbeBody("rate limit exceeded", "text/plain")).toBeNull();
+    expect(parseHealthProbeBody("colo=HKG\nloc=XX\nwarp=off\n", "text/plain")).toBeNull();
+    expect(parseHealthProbeBody("colo=HKG\nloc=T1\nwarp=off\n", "text/plain")).toBeNull();
+    expect(parseHealthProbeBody('{"country":"XX"}', "application/json")).toBeNull();
+    expect(parseHealthProbeBody('{"country":"INVALID"}', "application/json")).toBeNull();
+  });
+
+  test("falls back to secondary health probe on 429 or loc=XX but never bypasses an authoritative country_mismatch", async () => {
+    let primaryMode: "429" | "XX" | "US" | "KR" = "429";
+    let secondaryHits = 0;
+    const primary = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        if (primaryMode === "429") return new Response("rate limited", { status: 429 });
+        return new Response(`colo=HKG\nloc=${primaryMode}\nwarp=off\n`, {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        });
+      },
+    });
+    const secondary = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        secondaryHits++;
+        return Response.json({ country: "KR", org: "FallbackNet" });
+      },
+    });
+    closers.push(async () => { await primary.stop(true); });
+    closers.push(async () => { await secondary.stop(true); });
+
+    const fakeUpstream = createServer(socket => {
+      socket.once("data", chunk => {
+        const head = chunk.toString("latin1");
+        const firstLine = head.split("\r\n", 1)[0] ?? "";
+        const m = /^GET\s+(http:\/\/[^ ]+)\s+HTTP\/1\.[01]$/.exec(firstLine);
+        if (!m) { socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"); return; }
+        const u = new URL(m[1]!);
+        const up = connect({ host: u.hostname, port: Number(u.port || 80) }, () => {
+          up.write(`GET ${u.pathname}${u.search} HTTP/1.1\r\nHost: ${u.host}\r\nConnection: close\r\n\r\n`);
+          up.pipe(socket);
+        });
+      });
+    });
+    await new Promise<void>(resolve => fakeUpstream.listen(0, "127.0.0.1", resolve));
+    const upPort = (fakeUpstream.address() as { port: number }).port;
+    closers.push(() => new Promise<void>(r => fakeUpstream.close(() => r())));
+
+    const baseCfg = loadProxyConfig({
+      SNS_PROXY_SOCKS_PORT: "0",
+      SNS_PROXY_HTTP_PORT: "0",
+      SNS_PROXY_HEALTH_PORT: "0",
+      SNS_UPSTREAM_PROXY_HOST: "127.0.0.1",
+      SNS_UPSTREAM_PROXY_SOCKS_PORT: String(upPort),
+      SNS_UPSTREAM_PROXY_HTTP_PORT: String(upPort),
+      SNS_UPSTREAM_PROXY_USER: "u",
+      SNS_UPSTREAM_PROXY_PASS: "p",
+    });
+    const bridge = startProxyBridge({
+      ...baseCfg,
+      healthUrl: `http://127.0.0.1:${primary.port}/cdn-cgi/trace`,
+      healthUrls: [
+        `http://127.0.0.1:${primary.port}/cdn-cgi/trace`,
+        `http://127.0.0.1:${secondary.port}/json`,
+      ],
+    });
+    closers.push(() => bridge.close());
+
+    // Primary 429 falls back cleanly to secondary KR probe.
+    const h1 = await fetch(`http://127.0.0.1:${bridge.healthPort}/health?fresh=1`);
+    expect(h1.status).toBe(200);
+    expect(((await h1.json()) as { country?: string }).country).toBe("KR");
+    expect(secondaryHits).toBe(1);
+
+    // Primary returning Cloudflare unknown sentinel loc=XX falls back to secondary instead of latching mismatch.
+    primaryMode = "XX";
+    const hXx = await fetch(`http://127.0.0.1:${bridge.healthPort}/health?fresh=1`);
+    expect(hXx.status).toBe(200);
+    expect(((await hXx.json()) as { country?: string }).country).toBe("KR");
+    expect(secondaryHits).toBe(2);
+
+    // Primary returning non-KR country_mismatch must NOT fall back to secondary.
+    primaryMode = "US";
+    const h2 = await fetch(`http://127.0.0.1:${bridge.healthPort}/health?fresh=1`);
+    expect(h2.status).toBe(503);
+    expect(((await h2.json()) as { reason?: string }).reason).toBe("country_mismatch:US");
+    expect(secondaryHits).toBe(2);
+
+    // Primary recovering to KR unlatches without touching secondary.
+    primaryMode = "KR";
+    const h3 = await fetch(`http://127.0.0.1:${bridge.healthPort}/health?fresh=1`);
+    expect(h3.status).toBe(200);
+    const body3 = (await h3.json()) as { country?: string; colo?: string };
+    expect(body3.country).toBe("KR");
+    expect(body3.colo).toBe("HKG");
+    expect(secondaryHits).toBe(2);
   });
 });
