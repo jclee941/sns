@@ -10,6 +10,40 @@ import { rankUnfollows, type IncomingInteraction } from "./unfollow-policy";
 import type { FollowerSnapshot } from "./follower-snapshot";
 import { rememberUnfollowSkip, rememberedUnfollowSkip, type UnfollowSkipReason } from "./unfollow-skips";
 
+const UNFOLLOW_LOCK_STEP_MS = 250;
+export const UNFOLLOW_LOCK_WAIT_MS = 10_000;
+
+/** Bounded account-lock wait so short concurrent draft writes (`normal-drafts`) do not discard follower scans or unfollow passes. */
+export async function lockAccountWithin(
+  store: Pick<ReciprocityStore, "lock">,
+  options: {
+    readonly waitMs?: number;
+    readonly stepMs?: number;
+    readonly now: () => number;
+    readonly deadlineAt?: number;
+    readonly marginMs?: number;
+    readonly sleep?: (ms: number) => Promise<void>;
+  },
+): Promise<boolean> {
+  const waitMs = options.waitMs !== undefined && Number.isFinite(options.waitMs) && options.waitMs > 0 ? options.waitMs : 0;
+  const stepMs = options.stepMs !== undefined && Number.isFinite(options.stepMs) && options.stepMs > 0 ? options.stepMs : UNFOLLOW_LOCK_STEP_MS;
+  const sleep = options.sleep ?? (async (ms: number) => { await Bun.sleep(ms); });
+  const deadlineLimit = options.deadlineAt !== undefined
+    ? options.deadlineAt - (options.marginMs ?? UNFOLLOW_SETTLEMENT_MARGIN_MS)
+    : Infinity;
+  const startedAt = options.now();
+  let waited = 0;
+  for (;;) {
+    if (await store.lock()) return true;
+    const now = options.now();
+    const remaining = Math.min(waitMs - waited, startedAt + waitMs - now, deadlineLimit - now);
+    if (remaining <= 0) return false;
+    const pause = Math.min(stepMs, remaining);
+    await sleep(pause);
+    waited += pause;
+  }
+}
+
 export type UnfollowRun = {
   readonly status: "no_action" | "recorded" | "blocked" | "uncertain";
   readonly attempted: number; readonly done: number; readonly reason?: string;
@@ -28,6 +62,9 @@ export async function runStaleUnfollows(input: {
   readonly snapshot?: FollowerSnapshot;
   /** Inherited followers job deadline (`SNS_FOLLOWERS_DEADLINE_AT`): stop probing or reserving before SIGTERM. */
   readonly deadlineAt?: number;
+  /** Bounded wait for transient account-lock contention (e.g. concurrent `normal-drafts` write). Defaults to 0. */
+  readonly lockWaitMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
 }): Promise<UnfollowRun> {
   let attempted = 0, done = 0;
   const skipped: NonNullable<UnfollowRun["skipped"]>[number][] = [];
@@ -36,7 +73,12 @@ export async function runStaleUnfollows(input: {
       ...(skipped.length ? { skipped } : {}) });
   if (input.persona !== "eunji") return result("no_action");
   if (!ports.browser.relationship || !ports.browser.unfollow) return result("blocked", "unfollow_unsupported");
-  if (!await ports.store.lock()) return result("blocked", "account_busy");
+  if (ports.deadlineAt !== undefined && ports.now() + UNFOLLOW_SETTLEMENT_MARGIN_MS >= ports.deadlineAt)
+    return result("no_action");
+  if (!await lockAccountWithin(ports.store, {
+    waitMs: ports.lockWaitMs, now: ports.now, deadlineAt: ports.deadlineAt,
+    marginMs: UNFOLLOW_SETTLEMENT_MARGIN_MS, sleep: ports.sleep,
+  })) return result("blocked", "account_busy");
   try {
     let journal = await ports.store.read();
     const hold = async () => {

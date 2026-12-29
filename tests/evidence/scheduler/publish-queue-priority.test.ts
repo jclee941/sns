@@ -33,7 +33,7 @@ async function world() {
 /** T = ticket issued, G = queue position taken (priority: inside the gate; other: turnstile held), I = publish lock held. */
 const HOLDER = "TGI";
 
-test.each(["deal-collect", "deal-publish"])("%s takes priority without interrupting the holder", async job => {
+test.each(["deal-collect", "deal-publish", "web-session-refresh"])("%s takes priority without interrupting the holder", async job => {
   await using w = await world();
   const holder = w.waiter("followers"); await holder.expectBytes(HOLDER);
   const earlier = w.waiter("invitations"); await earlier.expectBytes("T");

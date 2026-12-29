@@ -1,4 +1,5 @@
 import { expect, onTestFinished, spyOn, test } from "bun:test";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserCandidate, ThreadsBrowser } from "../../../src/engagement/browser";
 import type { BrowserReciprocityPorts } from "../../../src/engagement/reciprocity-browser";
@@ -171,4 +172,49 @@ test.each([
     ? { status: "no_action", stopReason: "deadline", transport: "native-api" }
     : { status: "recorded", transport: "native-api" }]);
   expect(f.calls.includes("activityCards")).toBe(!stopped);
+});
+
+test("inExchange skips invitations as time_budget when remaining window is below invitationScan without aborting later phases or prior quiet evidence", async () => {
+  // 1. Order: followers -> reactors -> invitations. After followers+reactors spend 115s (455s left < 470s invitationScan),
+  //    invitations is reported as time_budget while preserving prior quiet evidence instead of aborting as deadline/checked=0.
+  const f1 = await fixture();
+  const origFollowers1 = f1.browser.followers!;
+  f1.browser.followers = async (...args) => { f1.tick(45_000); return origFollowers1(...args); };
+  const origActivity1 = f1.browser.activityCards!;
+  f1.browser.activityCards = async (...args) => { f1.tick(70_000); return origActivity1(...args); };
+  const quiet = await inExchange(f1.ports.now, NOW + EXCHANGE.hold - EXCHANGE.release,
+    () => runAllInteractions(f1.options, f1.ports));
+  expect(quiet).toMatchObject({
+    code: 0,
+    value: {
+      status: "no_action",
+      followers: { members: 0, complete: true },
+      unavailable: [{ source: "invitation_first", detail: "time_budget" }],
+    },
+  });
+  expect(quiet.value).not.toHaveProperty("stopReason", "deadline");
+  expect(f1.calls).toEqual(["followers", "activityCards"]);
+
+  // 2. Order: invitations -> followers -> reactors (latest terminal receipt is reactors).
+  //    When only 455s remain (< 470s invitationScan, >= 380s reactors), skipping invitations lets followers and reactors still run!
+  const f2 = await fixture();
+  await writeFile(join(f2.dir, "reciprocity-7001.json"), JSON.stringify({
+    version: 1, accountId: "7001", updatedAt: NOW - 10_000,
+    entries: [{
+      source: "inbound", targetUsername: "prior_reactor", postId: "7777", attemptedAt: NOW - 20_000,
+      status: "succeeded", completedAt: NOW - 10_000,
+      actions: { follow: "done", like: "done", repost: "done" },
+    }],
+  }) + "\n");
+  const afterSkip = await inExchange(f2.ports.now, NOW + 455_000,
+    () => runAllInteractions(f2.options, f2.ports));
+  expect(afterSkip).toMatchObject({
+    code: 0,
+    value: {
+      status: "no_action",
+      followers: { members: 0, complete: true },
+      unavailable: [{ source: "invitation_first", detail: "time_budget" }],
+    },
+  });
+  expect(f2.calls).toEqual(["followers", "activityCards"]);
 });
