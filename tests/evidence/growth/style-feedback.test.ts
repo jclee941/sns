@@ -243,7 +243,8 @@ test("story and card-news prompts prioritize structural topStyles only when prov
     },
   });
   expect(storyResult.inspiration).toBe("archive");
-  expect(capturedSystem).toContain("최근 반응이 좋았던 내 글");
+  expect(capturedSystem).toContain("최근 반응이 좋았던 내 글에서");
+  expect(capturedSystem).not.toContain("옛 원글에서");
   expect(capturedPayload?.archiveStyle).toEqual([topStoryStyle]);
 
   let textStoryPayload: Record<string, unknown> | undefined;
