@@ -161,7 +161,8 @@ jobs:
         run: |
           set -euo pipefail
           cd cloudflare
-          npx --yes wrangler@4 deploy --config wrangler.deploy.jsonc
+          bun install --frozen-lockfile
+          ./node_modules/.bin/wrangler deploy --config wrangler.deploy.jsonc
 
       - name: Verify live /_cf/status commit and image match
         if: steps.secrets.outputs.ready == 'true'
@@ -179,23 +180,30 @@ jobs:
             const token = (process.env.SNS_CF_ADMIN_TOKEN ?? "").trim();
             const expectedSha = (process.env.SNS_GIT_SHA ?? "").trim();
             const summaryPath = process.env.GITHUB_STEP_SUMMARY;
-            const maxAttempts = 12;
+            // Budget covers graceful stop + final R2 flush (~69s) plus cold image pull, R2 restore, and 29 supervisor services.
+            const verifyTimeoutMs = 360_000;
+            const fetchTimeoutMs = 150_000;
             const retryDelayMs = 10_000;
+            const startedAt = Date.now();
+            const deadline = startedAt + verifyTimeoutMs;
+            let attempt = 0;
             let lastReport: Record<string, unknown> = { ok: false, reason: "no_attempts" };
 
-            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            while (attempt === 0 || Date.now() < deadline) {
+              attempt++;
+              const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
               try {
-                const res = await fetch("https://" + host + "/_cf/status", {
+                const res = await fetch("https://" + host + "/_cf/status?lite=1", {
                   method: "GET",
                   headers: { authorization: "Bearer " + token },
-                  signal: AbortSignal.timeout(120_000),
+                  signal: AbortSignal.timeout(fetchTimeoutMs),
                 });
                 let parsed: unknown = null;
                 try { parsed = await res.json(); } catch { parsed = null; }
                 const check = res.ok ? evaluateDeployStatus(parsed, expectedSha) : null;
                 lastReport = check
-                  ? { attempt, httpStatus: res.status, ok: check.ok, reason: check.reason, ...check.summary }
-                  : { attempt, httpStatus: res.status, ok: false, reason: "http_error" };
+                  ? { attempt, elapsedSec, httpStatus: res.status, ok: check.ok, reason: check.reason, ...check.summary }
+                  : { attempt, elapsedSec, httpStatus: res.status, ok: false, reason: "http_error" };
                 console.log(JSON.stringify({ step: "verify_status", ...lastReport }));
                 if (check?.ok) {
                   if (summaryPath) {
@@ -206,17 +214,19 @@ jobs:
                       "- Commit: " + q + check.summary.deployedCommit + q,
                       "- Built at: " + q + (check.summary.builtAt ?? "unknown") + q,
                       "- Mode: " + q + (check.summary.startedMode ?? "unknown") + q,
-                      "- Attempts: " + attempt + "/" + maxAttempts,
+                      "- Attempts: " + attempt + " (" + elapsedSec + "s)",
                       "",
                     ].join("\n"));
                   }
                   process.exit(0);
                 }
               } catch (err) {
-                lastReport = { attempt, ok: false, reason: err instanceof Error ? err.name : "fetch_failed" };
+                lastReport = { attempt, elapsedSec, ok: false, reason: err instanceof Error ? err.name : "fetch_failed" };
                 console.log(JSON.stringify({ step: "verify_status", ...lastReport }));
               }
-              if (attempt < maxAttempts) await Bun.sleep(retryDelayMs);
+              const remainingMs = deadline - Date.now();
+              if (remainingMs <= 0) break;
+              await Bun.sleep(Math.min(retryDelayMs, remainingMs));
             }
 
             if (summaryPath) {

@@ -388,6 +388,65 @@ test("stale_outcome backoff does not apply to <3 failures, target-scoped exit_2,
   const regularCardNews = base + (1 + 30 + 10) * 60_000;
   expect(await staleOf("card-news", regularCardNews)).toEqual([]);
   expect(await staleOf("card-news", regularCardNews + 1)).toHaveLength(1);
+
+  // Mixed failure keys (consecutiveFailures >= 3 but repeatedFailure.count < 3) never enter scheduler backoff.
+  await saveJobOutcome(config.outcomesDir, {
+    job: "followers", runId: "mix-1", finishedAt: base - 30 * 60_000,
+    exitCode: 1, timedOut: false, error: null, reason: null,
+  });
+  await saveJobOutcome(config.outcomesDir, {
+    job: "followers", runId: "mix-2", finishedAt: base - 15 * 60_000,
+    exitCode: 143, timedOut: true, error: null, reason: null,
+  });
+  await saveJobOutcome(config.outcomesDir, {
+    job: "followers", runId: "mix-3", finishedAt: base,
+    exitCode: 1, timedOut: false, error: null, reason: null,
+  });
+  expect(await staleOf("followers", regularFollowers)).toEqual([]);
+  expect(await staleOf("followers", regularFollowers + 1)).toHaveLength(1);
+});
+
+test("active idleStretch extends stale_outcome to the post-stretch fire across exit-75 deferrals without hiding real stalls", async () => {
+  const { config } = await fixture();
+  const invConfig = { ...config, jobs: ["invitations"], consecutiveFailures: 10 };
+  const staleOf = async (at: number) =>
+    (await checkHealth(invConfig, at)).findings.filter(finding => finding.kind === "stale_outcome");
+
+  // invitations ("11,41 * * * *", timeout 15m, grace 10m, idleStretch: 3 runs / 45m).
+  // 3 consecutive exit-0 no_action runs ending at 11:11:05 KST -> retryAt 11:56:05 KST ->
+  // 11:41 tick is skipped by idle_stretch -> next fire is 12:11:00 KST -> deadline 12:36:00 KST.
+  const t3 = Date.parse("2026-12-30T11:11:05+09:00");
+  for (let i = 1; i <= 3; i++) {
+    await saveJobOutcome(config.outcomesDir, {
+      job: "invitations", runId: `idle-${i}`, finishedAt: t3 - (3 - i) * 30 * 60_000,
+      exitCode: 0, timedOut: false, error: null, reason: null, status: "no_action",
+    });
+  }
+  // At 12:10:00 KST (58m55s after t3 > 55m regular stale window), 12:11:00 hasn't even fired yet: MUST NOT alert stale_outcome!
+  expect(await staleOf(Date.parse("2026-12-30T12:10:00+09:00"))).toEqual([]);
+  const stretchDeadline = Date.parse("2026-12-30T12:36:00+09:00");
+  expect(await staleOf(stretchDeadline)).toEqual([]);
+  expect(await staleOf(stretchDeadline + 1)).toEqual([
+    expect.objectContaining({ id: "stale:invitations:idle-3", kind: "stale_outcome", job: "invitations" }),
+  ]);
+
+  // Interleaved exit-75 deferral before retryAt preserves the same idleStretch deadline.
+  await saveJobOutcome(config.outcomesDir, {
+    job: "invitations", runId: "idle-busy", finishedAt: t3 + 5 * 60_000,
+    exitCode: 75, timedOut: false, error: null, reason: null,
+  });
+  expect(await staleOf(Date.parse("2026-12-30T12:15:00+09:00"))).toEqual([]);
+  expect(await staleOf(stretchDeadline)).toEqual([]);
+  expect(await staleOf(stretchDeadline + 1)).toHaveLength(1);
+
+  // Only 2 idle runs (< 3) or a non-idle run ("recorded") keeps the regular 55m window.
+  await saveJobOutcome(config.outcomesDir, {
+    job: "invitations", runId: "acted", finishedAt: Date.parse("2026-12-30T12:12:00+09:00"),
+    exitCode: 0, timedOut: false, error: null, reason: null, status: "recorded",
+  });
+  const regularLimit = Date.parse("2026-12-30T12:12:00+09:00") + (30 + 15 + 10) * 60_000;
+  expect(await staleOf(regularLimit)).toEqual([]);
+  expect(await staleOf(regularLimit + 1)).toHaveLength(1);
 });
 test("a lock-busy streak alerts at the configured count under the id of its first deferred run", async () => {
   const { config, outcome } = await fixture();

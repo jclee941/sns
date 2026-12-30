@@ -16,6 +16,14 @@ export interface BrowserGrowthCollector {
   collect(): Promise<BrowserGrowthReading>;
   close(): Promise<void>;
 }
+export const BROWSER_GROWTH_READY_TIMEOUT_MS = 10_000;
+export const BROWSER_GROWTH_POLL_INTERVAL_MS = 250;
+export type BrowserGrowthTiming = {
+  readonly readyTimeoutMs?: number;
+  readonly pollIntervalMs?: number;
+  readonly now?: () => number;
+  readonly sleep?: (ms: number) => Promise<void>;
+};
 type GrowthSdk = Pick<Sdk, "connect" | "createAgentTabs">;
 
 /** Serialized into the page; only the verified profile payload or header is a numeric source. */
@@ -23,13 +31,20 @@ function inspectBrowserGrowth(expectedUsername: string): BrowserGrowthReading {
   const visible = (element: Element): element is HTMLElement =>
     element instanceof HTMLElement && element.getClientRects().length > 0 &&
     getComputedStyle(element).visibility !== "hidden";
-  const profiles = [...document.querySelectorAll('a:has(svg:is([title="Profile"],[title="프로필"],[aria-label="Profile"],[aria-label="프로필"]))')].filter(visible);
-  const owners = new Set(profiles.map(element => /^\/@([\w.]+)\/?$/.exec(element.getAttribute("href") ?? "")?.[1]?.toLowerCase()));
-  if (location.origin !== "https://www.threads.com" || owners.size !== 1 || !owners.has(expectedUsername) ||
+  if (location.origin !== "https://www.threads.com" ||
     location.pathname.replace(/\/$/, "").toLowerCase() !== `/@${expectedUsername}`) {
     return { status: "unavailable", reason: "identity_mismatch" };
   }
   const main = document.querySelector('main,[role="main"]') ?? document.body;
+  const profiles = [...document.querySelectorAll('a:has(svg:is([title="Profile"],[title="프로필"],[aria-label="Profile"],[aria-label="프로필"]))')].filter(visible);
+  if (profiles.length === 0) {
+    if (main && [...main.querySelectorAll('[role="alert"]')].some(visible)) return { status: "unavailable", reason: "page_error" };
+    return { status: "unavailable", reason: "loading" };
+  }
+  const owners = new Set(profiles.map(element => /^\/@([\w.]+)\/?$/.exec(element.getAttribute("href") ?? "")?.[1]?.toLowerCase()));
+  if (owners.size !== 1 || !owners.has(expectedUsername)) {
+    return { status: "unavailable", reason: "identity_mismatch" };
+  }
   if ([...main.querySelectorAll('[role="alert"]')].some(visible)) return { status: "unavailable", reason: "page_error" };
 
   const field = (value: unknown, key: string): unknown =>
@@ -72,11 +87,15 @@ function inspectBrowserGrowth(expectedUsername: string): BrowserGrowthReading {
   if ([...main.querySelectorAll('[aria-busy="true"],[role="progressbar"]')].some(visible)) {
     return { status: "unavailable", reason: "loading" };
   }
+  const headings = [...main.querySelectorAll("h1")].filter(visible);
+  if (headings.length === 0) {
+    return { status: "unavailable", reason: "loading" };
+  }
   const counterText = (element: HTMLElement) => element.innerText.trim().replace(/\s+/g, " ");
   const counterShape = (text: string) => text.length <= 80 && /^(?:.+ followers?|followers? .+|팔로워 .+)$/i.test(text);
   const hasPost = (element: Element) => element.querySelector('article,time,a[href*="/post/"]') !== null;
   const counters = new Set<HTMLElement>();
-  for (const heading of [...main.querySelectorAll("h1")].filter(visible)) {
+  for (const heading of headings) {
     for (let root = heading.parentElement; root && root !== document.body; root = root.parentElement) {
       if (hasPost(root)) break;
       const elements = [...root.querySelectorAll("*")].filter(visible);
@@ -106,11 +125,19 @@ function inspectBrowserGrowth(expectedUsername: string): BrowserGrowthReading {
 }
 
 /** A read-only owned tab; no Graph endpoint, public action, or shared-profile mutation. */
-export async function createBrowserGrowthCollector(options: BrowserGrowthOptions, runtime?: GrowthSdk): Promise<BrowserGrowthCollector> {
+export async function createBrowserGrowthCollector(
+  options: BrowserGrowthOptions,
+  runtime?: GrowthSdk,
+  timing?: BrowserGrowthTiming,
+): Promise<BrowserGrowthCollector> {
   const owner = options.expectedUsername.toLowerCase();
   if (!/^[a-z0-9._]{1,30}$/.test(owner)) throw new TypeError("Invalid expected owner");
   const sdk = runtime ?? await loadOmowrightSdk<GrowthSdk>(options.loaderPath);
   const tab = await openOwnedTab(sdk, options.cdpUrl);
+  const readyTimeoutMs = Math.max(0, timing?.readyTimeoutMs ?? BROWSER_GROWTH_READY_TIMEOUT_MS);
+  const pollIntervalMs = Math.max(1, timing?.pollIntervalMs ?? BROWSER_GROWTH_POLL_INTERVAL_MS);
+  const now = timing?.now ?? Date.now;
+  const sleep = timing?.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
   let closed = false, busy = false;
   return {
     async collect() {
@@ -120,7 +147,14 @@ export async function createBrowserGrowthCollector(options: BrowserGrowthOptions
       try {
         await tab.page.goto(`https://www.threads.com/@${owner}`, { waitUntil: "load" });
         reason = "inspection_error";
-        return await tab.page.evaluate(inspectBrowserGrowth, owner);
+        const deadline = now() + readyTimeoutMs;
+        for (;;) {
+          const reading = await tab.page.evaluate(inspectBrowserGrowth, owner);
+          if (reading.status !== "unavailable" || reading.reason !== "loading") return reading;
+          const remaining = deadline - now();
+          if (remaining <= 0) return reading;
+          await sleep(Math.min(pollIntervalMs, remaining));
+        }
       } catch {
         return { status: "unavailable", reason };
       } finally { busy = false; }

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   ContainerLifecycleGate,
   planContainerTransition,
+  probeContainerReadiness,
   stopContainerGracefully,
   type StoppableContainer,
 } from "../src/lifecycle";
@@ -218,5 +219,41 @@ describe("ContainerLifecycleGate", () => {
     let ran = false;
     await gate.runEnsure(async () => { ran = true; });
     expect(ran).toBe(true);
+  });
+});
+
+describe("probeContainerReadiness", () => {
+  test("active mode requires both web HTTP readiness and R2 restored marker", async () => {
+    expect(await probeContainerReadiness({
+      running: false, startedMode: "active",
+      probeWeb: async () => true, probeRestored: async () => true,
+    })).toBe(false);
+    expect(await probeContainerReadiness({
+      running: true, startedMode: "active",
+      probeWeb: async () => true, probeRestored: async () => false,
+    })).toBe(false);
+    expect(await probeContainerReadiness({
+      running: true, startedMode: "active",
+      probeWeb: async () => false, probeRestored: async () => true,
+    })).toBe(false);
+    expect(await probeContainerReadiness({
+      running: true, startedMode: "active",
+      probeWeb: async () => true, probeRestored: async () => true,
+    })).toBe(true);
+  });
+
+  test("standby mode requires only web readiness without probing active R2 restore marker", async () => {
+    let restoredCalled = 0;
+    expect(await probeContainerReadiness({
+      running: true, startedMode: "standby",
+      probeWeb: async () => true,
+      probeRestored: async () => { restoredCalled++; return false; },
+    })).toBe(true);
+    expect(restoredCalled).toBe(0);
+    expect(await probeContainerReadiness({
+      running: true, startedMode: "standby",
+      probeWeb: async () => { throw new Error("booting"); },
+      probeRestored: async () => true,
+    })).toBe(false);
   });
 });

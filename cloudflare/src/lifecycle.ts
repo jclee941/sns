@@ -76,6 +76,25 @@ export async function stopContainerGracefully(
   }
 }
 
+export const R2_RESTORED_MARKER_PATH = "/run/sns-r2-restored";
+
+export interface ContainerReadinessProbes {
+  readonly running: boolean;
+  readonly startedMode: string;
+  readonly probeWeb: () => Promise<boolean>;
+  readonly probeRestored: () => Promise<boolean>;
+}
+
+/** Verifies the container has completed cold boot (web HTTP ready, plus R2 restore marker in active mode). */
+export async function probeContainerReadiness(probes: ContainerReadinessProbes): Promise<boolean> {
+  if (!probes.running) return false;
+  const [webReady, restored] = await Promise.all([
+    probes.probeWeb().catch(() => false),
+    probes.startedMode === "active" ? probes.probeRestored().catch(() => false) : Promise.resolve(true),
+  ]);
+  return webReady && (probes.startedMode !== "active" || restored);
+}
+
 type OpKind = "ensure" | "restart";
 
 export class ContainerLifecycleGate {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { dailyFireMinutes, failureBackoffMs, inDealProtectedWindow, JOBS, nextScheduledFire, scheduleGaps, startScheduler } from "../../../src/runtime/scheduler";
+import { dailyFireMinutes, FAILURE_BACKOFF_STREAK, failureBackoffMs, failureBackoffRetryAt, idleStretchRetryAt, inDealProtectedWindow, JOBS, nextScheduledFire, scheduleGaps, startScheduler } from "../../../src/runtime/scheduler";
 import { DEAL_AUTO_SLOTS } from "../../../src/content/deal-slot-policy";
 import { nextJobOutcome } from "../../../src/runtime/job-outcomes";
 import type { JobOutcome, JobRunOutcome } from "../../../src/runtime/job-outcomes";
@@ -144,10 +144,13 @@ test("schedule gaps wrap midnight and the failure backoff is twice the interval 
   expect(scheduleGaps("*/10 0,17-23 * * *")).toEqual({ shortest: 600_000, longest: (17 * 60 - 50) * 60_000 });
   expect(scheduleGaps("17 0 * * *")).toEqual({ shortest: 86_400_000, longest: 86_400_000 });
   expect(scheduleGaps(JOBS.webtoon.schedule)).toEqual({ shortest: 30 * 60_000, longest: (3 * 1440 - 210) * 60_000 });
+  expect(FAILURE_BACKOFF_STREAK).toBe(3);
   expect(failureBackoffMs(JOBS.exchange.schedule)).toBe(60 * 60_000);
   expect(failureBackoffMs("1,21,41 * * * *")).toBe(40 * 60_000);
   expect(failureBackoffMs(JOBS.comments.schedule)).toBe(15 * 60_000);
   expect(failureBackoffMs(JOBS["deal-collect"].schedule)).toBe(2 * 3_600_000);
+  expect(failureBackoffRetryAt(JOBS.followers, null)).toBeNull();
+  expect(idleStretchRetryAt(JOBS.invitations, null)).toBeNull();
   for (const schedule of ["* * 1 * *", "61 * * * *", "5-3 * * * *", "x * * * *", "* *"]) expect(() => dailyFireMinutes(schedule)).toThrow();
   for (const job of Object.values(JOBS) as { readonly schedule: string; readonly retry?: string }[]) {
     expect(dailyFireMinutes(job.schedule).length).toBeGreaterThan(0);

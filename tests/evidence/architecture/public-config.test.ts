@@ -112,6 +112,14 @@ test("cloudflare-deploy workflow keeps fail-closed secret gate, serialized concu
   expect(workflow).toContain("GITHUB_STEP_SUMMARY");
   expect(workflow).toContain("if: always()");
   expect(workflow).toContain("rm -f cloudflare/wrangler.deploy.jsonc");
+  // Pin Wrangler reproducibly via lockfile (never floating major tags like wrangler@4).
+  expect(workflow).not.toMatch(/\bwrangler@4(?:\s|$)/u);
+  expect(workflow).toContain("bun install --frozen-lockfile");
+  expect(workflow).toContain("/_cf/status?lite=1");
+  const cfPkg = JSON.parse(readFileSync(join(REPO_ROOT, "cloudflare/package.json"), "utf8")) as {
+    devDependencies?: Record<string, string>;
+  };
+  expect(cfPkg.devDependencies?.["wrangler"]).toMatch(/^\d+\.\d+\.\d+$/u);
 });
 
 test("served-models URLs default to .invalid placeholders when env overrides are unset", () => {

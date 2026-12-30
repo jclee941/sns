@@ -244,10 +244,38 @@ export function nextScheduledFire(schedule: string, afterMs: number, dealHourSch
   const next = fires.find(minute => minute > afterMinute);
   return kstSundayUtcMs + (next !== undefined ? next : fires[0]! + 7 * 1440) * 60_000;
 }
+/** Consecutive identical run-level failures required before `scheduler.ts` pauses a job via backoff. */
+export const FAILURE_BACKOFF_STREAK = 3;
 /** Three identical run-level failures pause the job for twice its interval, at least 15 minutes and at most 2 hours. */
 export const failureBackoffMs = (schedule: string): number =>
   Math.min(2 * 3_600_000, Math.max(15 * 60_000, 2 * scheduleGaps(schedule).shortest));
 const IDLE_STATUSES: readonly (string | undefined)[] = ["deferred", "no_action"];
+
+/** Retry epoch for an active repeated-failure backoff, or null when no backoff applies. Shared with `health-probes.ts`. */
+export function failureBackoffRetryAt(
+  job: Pick<Job, "schedule" | "quotaCadence">,
+  outcome: JobOutcome | null,
+): number | null {
+  const failure = outcome?.repeatedFailure;
+  if (job.quotaCadence || !failure || failure.key === TARGET_SCOPED_FAILURE_KEY || failure.count < FAILURE_BACKOFF_STREAK) {
+    return null;
+  }
+  return failure.finishedAt + failureBackoffMs(job.schedule);
+}
+
+/** Retry epoch for an active idle-stretch pause, or null when no stretch applies. Shared with `health-probes.ts`. */
+export function idleStretchRetryAt(
+  job: Pick<Job, "schedule" | "idleStretch">,
+  outcome: JobOutcome | null,
+): number | null {
+  if (!job.idleStretch || !outcome) return null;
+  const settled = (outcome.history ?? [outcome]).filter(run => run.exitCode !== 75).slice(-job.idleStretch.runs);
+  if (settled.length !== job.idleStretch.runs) return null;
+  if (!settled.every(run => jobFailureKey(run) === null && run.exitCode === 0 && IDLE_STATUSES.includes(run.status))) {
+    return null;
+  }
+  return (settled.at(-1)?.finishedAt ?? 0) + job.idleStretch.minutes * 60_000;
+}
 
 const defaults: Ports = {
   cron: (schedule, tick, options) => Bun.cron(schedule, tick, options),
@@ -346,7 +374,7 @@ export function startScheduler(name: string, ports: Ports = defaults) {
     lastOutcome = next;
     const failure = lastOutcome.repeatedFailure;
     // Once per streak: the watchdog and the pod log keep the cause of the run that started the backoff.
-    if (failure && failure.key !== TARGET_SCOPED_FAILURE_KEY && failure.count === 3)
+    if (failure && failure.key !== TARGET_SCOPED_FAILURE_KEY && failure.count === FAILURE_BACKOFF_STREAK)
       log("repeated_failure", { reason: failure.key, consecutiveFailures: failure.count, retryAt: failure.finishedAt + backoffMs,
         runId: outcome.runId, exitCode: outcome.exitCode, ...(outcome.status === undefined ? {} : { status: outcome.status }),
         ...(outcome.stopReason === undefined ? {} : { stopReason: outcome.stopReason }),
@@ -360,21 +388,17 @@ export function startScheduler(name: string, ports: Ports = defaults) {
     // A retry slot only follows a run that failed or was deferred; a success or an empty history needs no retry.
     if (slot === "retry" && (lastOutcome === null || jobFailureKey(lastOutcome) === null && lastOutcome.exitCode !== 75)) return;
     const now = ports.now ?? Date.now, requestedAt = now(), originRequestedAt = slotRequestedAt ?? requestedAt, budgetMs = job.timeout * 1000;
-    const failure = lastOutcome?.repeatedFailure;
-    // A key change resets the streak, so only three consecutive identical run-level failures reach this count.
-    if (slot !== "refill" && !job.quotaCadence && failure && failure.key !== TARGET_SCOPED_FAILURE_KEY &&
-      failure.count >= 3 && requestedAt < failure.finishedAt + backoffMs) {
-      log("backoff", { reason: failure.key, consecutiveFailures: failure.count, retryAt: failure.finishedAt + backoffMs });
+    // A key change resets the streak, so only FAILURE_BACKOFF_STREAK consecutive identical run-level failures reach this count.
+    const backoffRetryAt = slot !== "refill" ? failureBackoffRetryAt(job, lastOutcome) : null;
+    if (backoffRetryAt !== null && requestedAt < backoffRetryAt) {
+      const failure = lastOutcome!.repeatedFailure!;
+      log("backoff", { reason: failure.key, consecutiveFailures: failure.count, retryAt: backoffRetryAt });
       return;
     }
-    if (job.idleStretch && lastOutcome) {
-      const settled = (lastOutcome.history ?? [lastOutcome]).filter(run => run.exitCode !== 75).slice(-job.idleStretch.runs);
-      const retryAt = (settled.at(-1)?.finishedAt ?? 0) + job.idleStretch.minutes * 60_000;
-      if (settled.length === job.idleStretch.runs && requestedAt < retryAt && settled.every(run =>
-        jobFailureKey(run) === null && run.exitCode === 0 && IDLE_STATUSES.includes(run.status))) {
-        log("idle_stretch", { idleRuns: settled.length, retryAt });
-        return;
-      }
+    const stretchRetryAt = idleStretchRetryAt(job, lastOutcome);
+    if (stretchRetryAt !== null && requestedAt < stretchRetryAt) {
+      log("idle_stretch", { idleRuns: job.idleStretch!.runs, retryAt: stretchRetryAt });
+      return;
     }
     const runId = crypto.randomUUID();
     const runLog = (event: string, extra: Record<string, unknown> = {}) => log(event, { runId, requestedAt, ...extra });
