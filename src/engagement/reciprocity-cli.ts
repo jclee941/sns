@@ -45,7 +45,7 @@ import { lockAccountWithin, runStaleUnfollows, UNFOLLOW_LOCK_WAIT_MS } from "./u
 import { unfollowEnabled } from "./native-unfollow-contract";
 import { recordFollowerSnapshot } from "./follower-snapshot";
 import type { FollowerSnapshot } from "./follower-snapshot";
-import { followerScanPacingActive, nextFollowerScanPacing, type FollowerScanPacingReason } from "./follower-scan-pacing";
+import { classifyFollowerScanPacing, followerScanPacingActive, nextFollowerScanPacing } from "./follower-scan-pacing";
 import { rankUnfollows, readUnfollowInbox } from "./unfollow-policy";
 import { FAST_TICK_UNFOLLOW_PROBE_MS, FOLLOWER_SCAN_DEADLINE_MARGIN_MS, FULL_FOLLOWER_SCAN_INTERVAL_MS,
   fullFollowerScanDue, MAX_UNFOLLOW_PROBE_MS } from "./unfollow-planning";
@@ -734,22 +734,9 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
               ...(invitationDeadline === undefined ? {} : { deadlineAt: invitationDeadline }) }, browserPorts, !values["discovery-only"])
             : await runBrowserReciprocity(discovery, browserPorts);
         // Pace retries after an incomplete full scan so subsequent 15-min ticks keep doing fast 3-page follow-backs.
-        const scanPacingReason: FollowerScanPacingReason | undefined = (() => {
-          if (!followersOnly || !nativeApiSelected || !values.execute || !fullFollowerScan || fullScanCompleted) return undefined;
-          if (result.value.stopReason === "deadline") return "deadline";
-          const summary = "followers" in result.value ? result.value.followers : undefined;
-          if (summary !== undefined) {
-            if (summary.malformed > 0) return "malformed";
-            if (!summary.complete) return "incomplete";
-            return undefined;
-          }
-          if (result.code !== 0 && result.value.status === "blocked" && "reason" in result.value &&
-            result.value.reason !== "identity_mismatch" && result.value.reason !== "rate_limit" &&
-            !("detail" in result.value && typeof result.value.detail === "string" && result.value.detail.startsWith("unfollow_"))) {
-            return "blocked";
-          }
-          return undefined;
-        })();
+        const scanPacingReason = followersOnly && nativeApiSelected && values.execute && fullFollowerScan && !fullScanCompleted
+          ? classifyFollowerScanPacing(result)
+          : undefined;
         if (scanPacingReason !== undefined && store.followerScanPacing) {
           const nextPacing = nextFollowerScanPacing(priorScanPacing, ports.now(), scanPacingReason);
           if (await lockAccountWithin(store, {

@@ -3,6 +3,8 @@ import { EMPTY_BUILD_INFO, readContainerBuildInfo } from "./build-info";
 import {
   ContainerLifecycleGate,
   planContainerTransition,
+  probeContainerReadiness,
+  R2_RESTORED_MARKER_PATH,
   stopContainerGracefully,
   type ContainerMode,
 } from "./lifecycle";
@@ -268,6 +270,29 @@ export class SnsContainer extends DurableObject<Env> {
     );
   }
 
+  private async probeWebReady(): Promise<boolean> {
+    const container = this.ctx.container;
+    if (!container || !container.running) return false;
+    try {
+      const res = await container.getTcpPort(WEB_PORT).fetch("http://container/", {
+        signal: AbortSignal.timeout(3_000),
+      });
+      await res.body?.cancel().catch(() => {});
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  private async probeRestoredMarker(): Promise<boolean> {
+    try {
+      const res = await this.execCommand(["/bin/sh", "-c", `test -f ${R2_RESTORED_MARKER_PATH}`], { timeoutMs: 5_000 });
+      return res.exitCode === 0;
+    } catch {
+      return false;
+    }
+  }
+
   private async waitReady(maxSeconds: number): Promise<boolean> {
     const container = this.ctx.container;
     if (!container) return false;
@@ -365,11 +390,21 @@ export class SnsContainer extends DurableObject<Env> {
         ]);
         const startedMode = startedModeRaw ?? configuredMode;
         const targetImage = this.ctx.container ? this.resolveBaseImage(this.ctx.container) : null;
-        const buildInfo = this.ctx.container?.running
-          ? await readContainerBuildInfo((argv, options) => this.execCommand(argv, options))
-          : EMPTY_BUILD_INFO;
+        const running = Boolean(this.ctx.container?.running);
+        const [buildInfo, ready] = running
+          ? await Promise.all([
+              readContainerBuildInfo((argv, options) => this.execCommand(argv, options)),
+              probeContainerReadiness({
+                running,
+                startedMode,
+                probeWeb: () => this.probeWebReady(),
+                probeRestored: () => this.probeRestoredMarker(),
+              }),
+            ])
+          : [EMPTY_BUILD_INFO, false];
         const result: Record<string, unknown> = {
-          running: Boolean(this.ctx.container?.running),
+          running,
+          ready,
           configuredMode,
           startedMode,
           modeMismatch: configuredMode !== startedMode,
@@ -382,6 +417,9 @@ export class SnsContainer extends DurableObject<Env> {
           lastContainerExit: lastContainerExit ?? null,
           latestSnapshot: latestSnapshot ?? null,
         };
+        if (url.searchParams.get("lite") === "1") {
+          return jsonNoStore(result);
+        }
         if (startedMode === "standby") {
           try {
             const res = await this.ctx.container!.getTcpPort(WEB_PORT).fetch("http://container/_internal/standby-check", {

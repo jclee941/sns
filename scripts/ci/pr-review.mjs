@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 const MARKER = "<!-- sns-ai-review -->";
 const MAX_DIFF = 120_000;
 const MAX_AGENTS = 20_000;
+const MAX_CHANGED_FILES = 16_000;
 const TIMEOUT_MS = 300_000;
 const EXCLUDES = [
   ":(exclude)bun.lock",
@@ -34,11 +35,18 @@ function git(args) {
   return result.stdout.toString();
 }
 
-function buildDiff() {
-  const full = git(["diff", "--unified=3", `${env.BASE_SHA}...${head}`, "--", ".", ...EXCLUDES]);
+/** @param {Readonly<Record<string, string | undefined>>} [targetEnv] @param {(args: string[]) => string} [runGit] */
+export function buildDiff(targetEnv = env, runGit = git) {
+  const baseSha = targetEnv.BASE_SHA || "";
+  const headSha = targetEnv.HEAD_SHA || "";
+  const rawChanged = runGit(["diff", "--name-status", `${baseSha}...${headSha}`]).trim();
+  const changedFiles = rawChanged.length > MAX_CHANGED_FILES
+    ? `${rawChanged.slice(0, MAX_CHANGED_FILES)}\n... (truncated)`
+    : rawChanged;
+  const full = runGit(["diff", "--unified=3", `${baseSha}...${headSha}`, "--", ".", ...EXCLUDES]);
   return full.length > MAX_DIFF
-    ? { text: full.slice(0, MAX_DIFF), truncated: true, total: full.length }
-    : { text: full, truncated: false, total: full.length };
+    ? { text: full.slice(0, MAX_DIFF), truncated: true, total: full.length, changedFiles }
+    : { text: full, truncated: false, total: full.length, changedFiles };
 }
 
 function readAgents() {
@@ -56,7 +64,7 @@ Review the pull request diff. Focus on:
 - test determinism: no fixed sleeps or polling delays, no timing luck;
 - CI and workflow correctness (permissions, triggers, required check names, pinned actions);
 - upstream root-cause fix vs band-aid: flag fixes that mask defects with downstream guards, fallbacks, retry inflation, or relaxed thresholds instead of fixing the upstream producer;
-- PR body and issue alignment: check that claims in the PR summary/verification and linked issues (Closes # / Refs #) match the actual diff.
+- PR body and issue alignment: check that claims in the PR summary/verification and linked issues (Closes # / Refs #) match the actual diff (lockfiles/digests omitted from DIFF text are listed in CHANGED FILES; never claim a listed lockfile is missing).
 Ignore style nitpicks. Only report issues you can ground in the diff; do not invent files or lines.
 Write the answer in Korean, in Markdown: a short summary (1-3 sentences), then a list of findings. Each finding has a severity (차단/주의/참고), the file:line, the problem and a concrete fix. If nothing material is wrong, say "문제 없음" after the summary and list no findings.
 Severity definitions: 차단 is narrow: a defect that would break production, CI/release, data safety or an AGENTS.md safety invariant if this PR is merged. Style, naming, nits and speculative concerns are never 차단. 주의 is a real problem that does not break the above; 참고 is an optional improvement.
@@ -99,11 +107,14 @@ export function issueBody(findings, repository, prNumber, headSha) {
   return `AI 리뷰 후속 (PR https://github.com/${repository}/pull/${prNumber}, head \`${headSha}\`)\n\n${lines.join("\n")}\n`;
 }
 
-function userMessage(diff) {
+/** @param {{ text: string; truncated: boolean; total: number; changedFiles?: string }} diff @param {Readonly<Record<string, string | undefined>>} [targetEnv] @param {string} [agentsText] */
+export function userMessage(diff, targetEnv = env, agentsText = readAgents()) {
+  const changed = (diff.changedFiles ?? "").trim();
   return [
-    `PR title: ${env.PR_TITLE || ""}`,
-    `PR body:\n${env.PR_BODY || "(empty)"}`,
-    `--- AGENTS.md (truncated to ${MAX_AGENTS} chars) ---\n${readAgents()}`,
+    `PR title: ${targetEnv.PR_TITLE || ""}`,
+    `PR body:\n${targetEnv.PR_BODY || "(empty)"}`,
+    `--- AGENTS.md (truncated to ${MAX_AGENTS} chars) ---\n${agentsText}`,
+    `--- CHANGED FILES (includes lockfiles/digests omitted from diff text) ---\n${changed || "(none)"}`,
     `--- DIFF (${diff.truncated ? `TRUNCATED to ${MAX_DIFF} of ${diff.total} chars` : "complete"}) ---\n${diff.text}`,
   ].join("\n\n");
 }

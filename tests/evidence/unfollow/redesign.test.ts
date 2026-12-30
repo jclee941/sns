@@ -3,7 +3,7 @@ import { performance } from "node:perf_hooks";
 import { scopedReadFailure, type FollowerScan, type ThreadsBrowser } from "../../../src/engagement/browser";
 import { MAX_FOLLOWER_PAGES } from "../../../src/engagement/browser-followers";
 import { recordFollowerSnapshot, type FollowerSnapshot } from "../../../src/engagement/follower-snapshot";
-import { FULL_FOLLOWER_SCAN_RETRY_BACKOFF_MS, nextFollowerScanPacing, parseFollowerScanPacing } from "../../../src/engagement/follower-scan-pacing";
+import { classifyFollowerScanPacing, FULL_FOLLOWER_SCAN_RETRY_BACKOFF_MS, nextFollowerScanPacing, parseFollowerScanPacing } from "../../../src/engagement/follower-scan-pacing";
 import { backDeleteCandidates, eligibleConfirmedFollows, reciprocalFollows } from "../../../src/engagement/back-delete";
 import { runReciprocityCli } from "../../../src/engagement/reciprocity-cli";
 import { createReciprocityStore, evaluateReciprocity, type ReciprocityJournal } from "../../../src/engagement/reciprocity-journal";
@@ -448,4 +448,76 @@ test("O(N) unfollow index preserves exact semantics and evaluates 10,000-entry j
   // Was ~30,000ms with O(N^2) loops; linear indexing completes well under 1s (typically <50ms).
   expect(rankMs).toBeLessThan(1_000);
   expect(saveMs).toBeLessThan(1_000);
+});
+
+test("completed full scan is not paced as deadline when follow-back loop stops on deadline after an uncertain follow-back", async () => {
+  const store = createReciprocityStore(dir, ACCOUNT);
+  let clock = NOW;
+  const outputs: Record<string, unknown>[] = [];
+  const diagnostics: Record<string, unknown>[] = [];
+  const logSpy = spyOn(console, "log").mockImplementation(line => { outputs.push(JSON.parse(String(line))); });
+  const errSpy = spyOn(console, "error").mockImplementation(line => { diagnostics.push(JSON.parse(String(line))); });
+  const prevDeadline = process.env["SNS_FOLLOWERS_DEADLINE_AT"];
+  process.env["SNS_FOLLOWERS_DEADLINE_AT"] = String(clock + 600_000);
+  let followCalls = 0;
+
+  try {
+    const code = await runReciprocityCli(["run", "--native-api", "--followers-only", "--execute"], {
+      environment: async () => baseEnv,
+      dataDir: dir,
+      now: () => clock,
+      browser: async () => { throw new Error("unused"); },
+      nativeApi: async () => ({
+        close: async () => {},
+        identity: async () => ({ status: "ok", value: OWNER }),
+        followers: async () => ({
+          status: "ok",
+          value: {
+            ownerId: "100",
+            ownerUsername: OWNER,
+            pages: 1,
+            complete: true,
+            malformed: 0,
+            members: [
+              { id: "501", username: "new_f1", relation: { followedBy: true, following: false, outgoingRequest: false } },
+              { id: "502", username: "new_f2", relation: { followedBy: true, following: false, outgoingRequest: false } },
+            ],
+          },
+        }),
+        planFollowBack: async () => ({ status: "ok", value: "ready" }),
+        followBack: async () => {
+          followCalls++;
+          // First follow-back ends uncertain and pushes clock into the follow-back deadline margin before target 2.
+          clock += 600_000 - FOLLOWER_FOLLOW_BACK_MARGIN_MS + 1_000;
+          return { status: "uncertain" };
+        },
+        relationship: async () => { throw new Error("no unfollow pass"); },
+        unfollow: async () => { throw new Error("no unfollow pass"); },
+      }) as never,
+    });
+    expect(code).toBe(1);
+    expect(followCalls).toBe(1);
+    expect(outputs.at(-1)).toMatchObject({ status: "follow_back_recorded", stopReason: "deadline", followers: { complete: true, malformed: 0 } });
+    // Because the full follower scan itself completed cleanly (complete: true, malformed: 0), it MUST NOT be paced as a scan deadline failure.
+    expect(await store.followerScanPacing!.read()).toBeUndefined();
+    expect(diagnostics.filter(d => d.event === "follower_full_scan_paced")).toEqual([]);
+    // Malformed scans keep "malformed" classification even when stopReason is also "deadline".
+    expect(classifyFollowerScanPacing({
+      code: 0,
+      value: { status: "no_action", stopReason: "deadline", followers: { complete: false, malformed: 2 } },
+    })).toBe("malformed");
+    expect(classifyFollowerScanPacing({
+      code: 0,
+      value: { status: "no_action", stopReason: "deadline", followers: { complete: false, malformed: 0 } },
+    })).toBe("deadline");
+    expect(classifyFollowerScanPacing({
+      code: 1,
+      value: { status: "follow_back_recorded", stopReason: "deadline", followers: { complete: true, malformed: 0 } },
+    })).toBeUndefined();
+  } finally {
+    logSpy.mockRestore();
+    errSpy.mockRestore();
+    if (prevDeadline === undefined) delete process.env["SNS_FOLLOWERS_DEADLINE_AT"];
+    else process.env["SNS_FOLLOWERS_DEADLINE_AT"] = prevDeadline;
+  }
 });

@@ -149,6 +149,7 @@ export function buildDeployWranglerConfig(baseJsonc: string, input: DeployConfig
 
 export interface SafeDeployStatusSummary {
   readonly running: boolean;
+  readonly ready: boolean | null;
   readonly configuredMode: string | null;
   readonly startedMode: string | null;
   readonly modeMismatch: boolean | null;
@@ -174,6 +175,7 @@ export function evaluateDeployStatus(payload: unknown, expectedCommit: string): 
       reason: "invalid_status_payload",
       summary: {
         running: false,
+        ready: null,
         configuredMode: null,
         startedMode: null,
         modeMismatch: null,
@@ -186,6 +188,7 @@ export function evaluateDeployStatus(payload: unknown, expectedCommit: string): 
 
   const summary: SafeDeployStatusSummary = {
     running: payload["running"] === true,
+    ready: typeof payload["ready"] === "boolean" ? payload["ready"] : null,
     configuredMode: typeof payload["configuredMode"] === "string" ? payload["configuredMode"] : null,
     startedMode: typeof payload["startedMode"] === "string" ? payload["startedMode"] : null,
     modeMismatch: typeof payload["modeMismatch"] === "boolean" ? payload["modeMismatch"] : null,
@@ -198,5 +201,6 @@ export function evaluateDeployStatus(payload: unknown, expectedCommit: string): 
   if (summary.imageMismatch !== false) return { ok: false, reason: "image_mismatch", summary };
   if (summary.modeMismatch !== false) return { ok: false, reason: "mode_mismatch", summary };
   if (summary.deployedCommit !== expected) return { ok: false, reason: "commit_mismatch", summary };
+  if (summary.ready !== true) return { ok: false, reason: "container_not_ready", summary };
   return { ok: true, reason: "verified", summary };
 }

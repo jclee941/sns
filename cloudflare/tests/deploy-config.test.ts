@@ -98,9 +98,10 @@ describe("buildDeployWranglerConfig", () => {
 });
 
 describe("evaluateDeployStatus", () => {
-  test("passes only when running, image and mode match, and deployedCommit matches expected SHA", () => {
+  test("passes only when running, ready, image and mode match, and deployedCommit matches expected SHA", () => {
     const payload = {
       running: true,
+      ready: true,
       configuredMode: "active",
       startedMode: "active",
       modeMismatch: false,
@@ -115,6 +116,7 @@ describe("evaluateDeployStatus", () => {
       reason: "verified",
       summary: {
         running: true,
+        ready: true,
         configuredMode: "active",
         startedMode: "active",
         modeMismatch: false,
@@ -126,9 +128,10 @@ describe("evaluateDeployStatus", () => {
     expect(JSON.stringify(result)).not.toContain("PRIVATE_RUNTIME_OUTPUT_MUST_NOT_APPEAR");
   });
 
-  test("fails closed on non-running, mismatch, null/unknown commit, or malformed payload", () => {
+  test("fails closed on non-running, not-ready cold boot, mismatch, null/unknown commit, or malformed payload", () => {
     const base = {
       running: true,
+      ready: true,
       configuredMode: "active",
       startedMode: "active",
       modeMismatch: false,
@@ -137,6 +140,8 @@ describe("evaluateDeployStatus", () => {
       builtAt: "2026-12-30T16:15:00Z",
     };
     expect(evaluateDeployStatus({ ...base, running: false }, SAMPLE_SHA)).toMatchObject({ ok: false, reason: "container_not_running" });
+    expect(evaluateDeployStatus({ ...base, ready: false }, SAMPLE_SHA)).toMatchObject({ ok: false, reason: "container_not_ready" });
+    expect(evaluateDeployStatus({ ...base, ready: undefined }, SAMPLE_SHA)).toMatchObject({ ok: false, reason: "container_not_ready" });
     expect(evaluateDeployStatus({ ...base, imageMismatch: true }, SAMPLE_SHA)).toMatchObject({ ok: false, reason: "image_mismatch" });
     expect(evaluateDeployStatus({ ...base, modeMismatch: true }, SAMPLE_SHA)).toMatchObject({ ok: false, reason: "mode_mismatch" });
     expect(evaluateDeployStatus({ ...base, deployedCommit: "57f9c98f" }, SAMPLE_SHA)).toMatchObject({ ok: false, reason: "commit_mismatch" });

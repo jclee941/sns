@@ -117,3 +117,145 @@ test("transport failures report their stage without leaking the exception", asyn
   expect(await reading({ failure: "navigate" })).toEqual({ status: "unavailable", reason: "navigation_error" });
   expect(await reading({ failure: "evaluate" })).toEqual({ status: "unavailable", reason: "inspection_error" });
 });
+
+async function scriptedReading(
+  frames: readonly {
+    readonly nav?: string | null;
+    readonly label?: string;
+    readonly payload?: string;
+    readonly route?: string;
+    readonly alert?: boolean;
+    readonly heading?: boolean;
+  }[],
+  timing?: { readonly readyTimeoutMs?: number; readonly pollIntervalMs?: number },
+) {
+  let frameIndex = 0;
+  let evaluates = 0;
+  let clock = 1_795_900_000_000;
+  const sleeps: number[] = [];
+
+  const buildDocument = (frame: (typeof frames)[number]) => {
+    const label = frame.label ?? "1,234 followers";
+    const hasHeading = frame.heading ?? true;
+    const heading = new ElementStub("Display Name");
+    const counter = new ElementStub(label);
+    const header = new ElementStub("", {}, {
+      "*": [heading, new ElementStub(owner), counter],
+      "a,button,div,span": [counter],
+    });
+    heading.parentElement = header;
+    header.nextElementSibling = new ElementStub("", {}, { "*": [new ElementStub("Edit profile")] });
+    const body = new ElementStub("", {}, {
+      h1: hasHeading ? [heading] : [],
+      '[role="alert"]': frame.alert ? [new ElementStub("Something went wrong")] : [],
+    });
+    header.parentElement = body;
+    return {
+      body,
+      querySelector: () => null,
+      querySelectorAll(selector: string) {
+        if (selector === 'script[type="application/json"][data-sjs]') {
+          return frame.payload === undefined ? [] : [{ textContent: frame.payload }];
+        }
+        if (selector.includes('[title="Profile"]')) {
+          return frame.nav === null ? [] : [new ElementStub("", { href: `/@${frame.nav ?? owner}` })];
+        }
+        return [];
+      },
+    };
+  };
+
+  const page: Pick<Page, "goto" | "evaluate" | "locator"> = {
+    async goto(url, flags) {
+      expect(url).toBe(`https://www.threads.com/@${owner}`);
+      expect(flags?.waitUntil).toBe("load");
+    },
+    async evaluate(fn, arg) {
+      evaluates++;
+      const frame = frames[Math.min(frameIndex, frames.length - 1)]!;
+      frameIndex++;
+      const doc = buildDocument(frame);
+      return new Function("document", "location", "HTMLElement", "getComputedStyle", "arg", `return (${fn})(arg);`)(
+        doc,
+        new URL(`https://www.threads.com${frame.route ?? `/@${owner}`}`),
+        ElementStub,
+        () => ({ visibility: "visible" }),
+        arg,
+      );
+    },
+    locator() { throw new Error("must not gate inspection on a locator"); },
+  };
+  const sdk: Pick<Sdk, "connect" | "createAgentTabs"> = {
+    async connect() { return { cdp: { async close() {} } }; },
+    createAgentTabs() {
+      return {
+        async create(url) { expect(url).toBe("about:blank"); return { targetId: "owned", page: page as Page }; },
+        async close() {},
+        async dispose() {},
+      };
+    },
+  };
+  const collector = await createBrowserGrowthCollector(
+    { cdpUrl: "unused", loaderPath: "unused", expectedUsername: owner },
+    sdk,
+    {
+      readyTimeoutMs: timing?.readyTimeoutMs ?? 1_000,
+      pollIntervalMs: timing?.pollIntervalMs ?? 250,
+      now: () => clock,
+      sleep: async ms => { sleeps.push(ms); clock += ms; },
+    },
+  );
+  try {
+    return { result: await collector.collect(), evaluates, sleeps };
+  } finally {
+    await collector.close();
+  }
+}
+
+test("unmounted profile nav after load waits for hydration instead of misclassifying as identity_mismatch", async () => {
+  const payload = profilePayload({ username: owner, follower_count: 1236 });
+  const run = await scriptedReading([
+    { nav: null, payload },
+    { nav: null, payload },
+    { nav: owner, payload },
+  ]);
+  expect(run.result).toEqual({ status: "available", followers: 1236 });
+  expect(run.evaluates).toBe(3);
+  expect(run.sleeps).toEqual([250, 250]);
+});
+
+test("hydration wait still fails closed immediately when wrong owner mounts, route redirects, or alert renders", async () => {
+  const payload = profilePayload({ username: owner, follower_count: 1236 });
+
+  const wrongMounted = await scriptedReading([{ nav: null, payload }, { nav: "wrong_owner", payload }]);
+  expect(wrongMounted.result).toEqual({ status: "unavailable", reason: "identity_mismatch" });
+  expect(wrongMounted.evaluates).toBe(2);
+
+  const loginRedirect = await scriptedReading([{ nav: null, payload }, { nav: null, route: "/login", payload }]);
+  expect(loginRedirect.result).toEqual({ status: "unavailable", reason: "identity_mismatch" });
+  expect(loginRedirect.evaluates).toBe(2);
+
+  const alertWhileLoading = await scriptedReading([{ nav: null, alert: true }]);
+  expect(alertWhileLoading.result).toEqual({ status: "unavailable", reason: "page_error" });
+  expect(alertWhileLoading.evaluates).toBe(1);
+});
+
+test("permanently unmounted profile nav times out honestly as loading without fabricating zero or identity_mismatch", async () => {
+  const run = await scriptedReading([{ nav: null }], { readyTimeoutMs: 500, pollIntervalMs: 250 });
+  expect(run.result).toEqual({ status: "unavailable", reason: "loading" });
+  expect(run.evaluates).toBe(3);
+  expect(run.sleeps).toEqual([250, 250]);
+});
+
+test("missing profile h1 without SSR waits for header hydration while mounted header with dash fails immediately", async () => {
+  const mountedLater = await scriptedReading([
+    { nav: owner, heading: false },
+    { nav: owner, heading: true, label: "1,234 followers" },
+  ]);
+  expect(mountedLater.result).toEqual({ status: "available", followers: 1234 });
+  expect(mountedLater.evaluates).toBe(2);
+
+  const brokenCounter = await scriptedReading([{ nav: owner, heading: true, label: "—" }]);
+  expect(brokenCounter.result).toEqual({ status: "unavailable", reason: "missing_counter" });
+  expect(brokenCounter.evaluates).toBe(1);
+});

@@ -53,6 +53,33 @@ export function nextFollowerScanPacing(
   return { attemptedAt: now, consecutiveIncomplete: streak, retryAt: now + backoff, reason };
 }
 
+/** Classifies whether an attempted full follower scan failed/truncated and should be paced.
+ * Inspects the scan summary first so a completed scan is never paced when a subsequent follow-back hits deadline. */
+export function classifyFollowerScanPacing(input: {
+  readonly code: number;
+  readonly value: {
+    readonly status?: string;
+    readonly stopReason?: string;
+    readonly reason?: string;
+    readonly detail?: string;
+    readonly followers?: { readonly complete: boolean; readonly malformed: number };
+  };
+}): FollowerScanPacingReason | undefined {
+  const summary = input.value.followers;
+  if (summary !== undefined) {
+    if (summary.malformed > 0) return "malformed";
+    if (!summary.complete) return input.value.stopReason === "deadline" ? "deadline" : "incomplete";
+    return undefined;
+  }
+  if (input.value.stopReason === "deadline") return "deadline";
+  if (input.code !== 0 && input.value.status === "blocked" &&
+    input.value.reason !== "identity_mismatch" && input.value.reason !== "rate_limit" &&
+    !(typeof input.value.detail === "string" && input.value.detail.startsWith("unfollow_"))) {
+    return "blocked";
+  }
+  return undefined;
+}
+
 /** Missing or corrupt optional pacing memory only permits a fresh full scan; journal and snapshot history stay untouched. */
 export function createFollowerScanPacingFile(path: string, accountId: string): FollowerScanPacingStore {
   return {

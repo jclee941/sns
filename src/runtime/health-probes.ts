@@ -20,12 +20,11 @@ import {
   jobFailureKey,
   OUTCOME_CLOCK_SKEW_MS,
   readJobOutcome,
-  TARGET_SCOPED_FAILURE_KEY,
 } from "./job-outcomes";
 import type { JobOutcome, JobRunOutcome } from "./job-outcomes";
 import { REPEATED_FAILURE_THRESHOLD } from "./health-types";
 import type { HealthConfig, HealthFinding, HealthResult } from "./health-types";
-import { failureBackoffMs, JOBS, nextScheduledFire, scheduleGaps } from "./scheduler";
+import { failureBackoffRetryAt, idleStretchRetryAt, JOBS, nextScheduledFire, scheduleGaps } from "./scheduler";
 
 /** A run may be in flight for its whole timeout after the longest schedule gap; beyond this the job is not running. */
 const FRESHNESS_GRACE_MS = 10 * 60_000;
@@ -91,13 +90,11 @@ function outcomeFindings(job: string, outcome: JobOutcome, config: HealthConfig,
   const gap = scheduleGaps(spec.schedule, dealHourSchedule);
   const runBudgetMs = spec.timeout * 1000 + FRESHNESS_GRACE_MS;
   let staleDeadline = outcome.finishedAt + gap.longest + runBudgetMs;
-  const failure = outcome.repeatedFailure;
-  if (!("quotaCadence" in spec && spec.quotaCadence) &&
-    failure !== undefined && failure !== null && failure.count >= 3 && failure.key !== TARGET_SCOPED_FAILURE_KEY) {
-    const retryAt = failure.finishedAt + failureBackoffMs(spec.schedule);
+  for (const retryAt of [failureBackoffRetryAt(spec, outcome), idleStretchRetryAt(spec, outcome)]) {
+    if (retryAt === null) continue;
     // Scheduler launches when requestedAt >= retryAt; querying after retryAt - 1 finds the exact first eligible fire.
-    const backoffDeadline = nextScheduledFire(spec.schedule, retryAt - 1, dealHourSchedule) + runBudgetMs;
-    staleDeadline = Math.max(staleDeadline, backoffDeadline);
+    const deferredDeadline = nextScheduledFire(spec.schedule, retryAt - 1, dealHourSchedule) + runBudgetMs;
+    staleDeadline = Math.max(staleDeadline, deferredDeadline);
   }
   if (!active && now > staleDeadline)
     findings.push({ id: `stale:${job}:${outcome.runId}`, kind: "stale_outcome",
