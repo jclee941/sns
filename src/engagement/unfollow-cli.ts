@@ -7,7 +7,7 @@ import { rankUnfollows, readUnfollowInbox } from "./unfollow-policy";
 import { UNFOLLOW_LIMITS } from "./unfollow-planning";
 import { BACK_DELETE_OBSERVATION_GAP } from "./back-delete";
 import { unfollowEnabled } from "./native-unfollow-contract";
-import { rememberedUnfollowSkip } from "./unfollow-skips";
+import { indexUnfollowSkips, isRememberedUnfollowSkip } from "./unfollow-skips";
 
 /** Local report only: no browser, lock, snapshot refresh, reservation, effect or inbox acknowledgement. */
 export async function runUnfollowPlanCli(args: readonly string[], ports: {
@@ -29,7 +29,7 @@ export async function runUnfollowPlanCli(args: readonly string[], ports: {
     const holdUntil = env["SNS_WRITES_PAUSED_REASON"] || env["SNS_WRITES_PAUSED"] === "true" ||
       process.env["SNS_WRITES_PAUSED"] === "true" ? Infinity : Math.max(holds.web, holds.graph, followHold(env));
     const inbox = await readUnfollowInbox(ports.dataDir, env["THREADS_APP_ID"], account.username, now);
-    const skips = await store.unfollowSkips?.read() ?? [];
+    const skips = indexUnfollowSkips(await store.unfollowSkips?.read() ?? []);
     const candidates = rankUnfollows(journal, { persona: account.persona, ownerId, ownerUsername: account.username, now, holdUntil, snapshot },
       await store.accountQuality?.read() ?? [], inbox);
     const backDelete = candidates.filter(c => c.kind === "back-delete");
@@ -47,7 +47,7 @@ export async function runUnfollowPlanCli(args: readonly string[], ports: {
         backDeleteWaitingGap: backDelete.filter(c => c.reasons.includes("six_hour_confirmation_gap")).length,
         nonReturner: nonReturner.length,
         nonReturnerReady: nonReturner.filter(c => c.ready).length,
-        skippedActive: candidates.filter(c => rememberedUnfollowSkip(skips, c.target.id, now,
+        skippedActive: candidates.filter(c => isRememberedUnfollowSkip(skips, c.target.id, now,
           c.kind === "back-delete" ? ["profile_unavailable", "handle_changed"] : undefined)).length,
       },
       candidates,

@@ -27,8 +27,8 @@ The policies use named constants in `unfollow-planning.ts` and `back-delete.ts`:
 | Back-delete disappearance grace | `disappearanceGrace`: 24 hours |
 | Independent negative relationship reads | `BACK_DELETE_OBSERVATION_GAP`: at least 6 hours |
 | Minimum time between reservations | `minimumSpacing`: 2 seconds |
-| Full follower scans when enabled | `fullFollowerScanDue`: >= `FULL_FOLLOWER_SCAN_INTERVAL_MS` (72 min; `6 h` under holds), `MAX_FOLLOWER_PAGES`: 250 |
-| Relationship probes per run | `MAX_UNFOLLOW_CHECKS_PER_RUN`: 20 (`MAX_UNFOLLOW_PROBE_MS`: 240 s; `unfollowSkips`: 24 h missing, 7 d not following / renamed / mutual) |
+| Full follower scans when enabled | `fullFollowerScanDue`: >= `FULL_FOLLOWER_SCAN_INTERVAL_MS` (72 min; `6 h` under holds; `30m -> 60m -> 120m` `followerScanPacing` backoff after incomplete scans), `MAX_FOLLOWER_PAGES`: 1000 |
+| Relationship probes per run | `MAX_UNFOLLOW_CHECKS_PER_RUN`: 20 (`MAX_UNFOLLOW_PROBE_MS`: 90 s, fast-tick `FAST_TICK_UNFOLLOW_PROBE_MS`: 60 s; `unfollowSkips`: 24 h missing, 7 d not following / renamed / mutual) |
 | Per-run ceiling | `perRun`: 5 |
 | Shared rolling daily ceiling | `daily`: 200 per 24 hours |
 

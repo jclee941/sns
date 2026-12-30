@@ -8,7 +8,7 @@ import { MAX_UNFOLLOW_CHECKS_PER_RUN, MAX_UNFOLLOW_PROBE_MS, UNFOLLOW_EFFECT_MAR
 import { observeBackDelete } from "./back-delete";
 import { rankUnfollows, type IncomingInteraction } from "./unfollow-policy";
 import type { FollowerSnapshot } from "./follower-snapshot";
-import { rememberUnfollowSkip, rememberedUnfollowSkip, type UnfollowSkipReason } from "./unfollow-skips";
+import { indexUnfollowSkips, isRememberedUnfollowSkip, rememberUnfollowSkip, type UnfollowSkipReason } from "./unfollow-skips";
 
 const UNFOLLOW_LOCK_STEP_MS = 250;
 export const UNFOLLOW_LOCK_WAIT_MS = 10_000;
@@ -62,6 +62,8 @@ export async function runStaleUnfollows(input: {
   readonly snapshot?: FollowerSnapshot;
   /** Inherited followers job deadline (`SNS_FOLLOWERS_DEADLINE_AT`): stop probing or reserving before SIGTERM. */
   readonly deadlineAt?: number;
+  /** Optional probe wall-clock cap (defaults to `MAX_UNFOLLOW_PROBE_MS`, tighter on fast ticks). */
+  readonly probeBudgetMs?: number;
   /** Bounded wait for transient account-lock contention (e.g. concurrent `normal-drafts` write). Defaults to 0. */
   readonly lockWaitMs?: number;
   readonly sleep?: (ms: number) => Promise<void>;
@@ -92,20 +94,24 @@ export async function runStaleUnfollows(input: {
     if (previous && ports.now() < previous.attemptedAt + UNFOLLOW_LIMITS.minimumSpacing)
       return result("no_action", "minimum_spacing");
     let skipMemory = await ports.store.unfollowSkips?.read() ?? [];
+    let skipIndex = indexUnfollowSkips(skipMemory);
     const rememberSkip = async (targetId: string, reason: UnfollowSkipReason, at: number) => {
       if (!ports.store.unfollowSkips) return;
       skipMemory = rememberUnfollowSkip(skipMemory, targetId, reason, at);
+      skipIndex = indexUnfollowSkips(skipMemory);
       await ports.store.unfollowSkips.save(skipMemory);
     };
     const snapshot = ports.snapshot ?? await ports.store.followerSnapshot?.read();
     const candidates = rankUnfollows(journal, { ...input, now: ports.now(), holdUntil: await hold(), snapshot },
       await ports.store.accountQuality?.read() ?? [], ports.inbox ?? []);
+    const probeBudgetMs = ports.probeBudgetMs !== undefined && Number.isFinite(ports.probeBudgetMs) && ports.probeBudgetMs > 0
+      ? Math.min(ports.probeBudgetMs, MAX_UNFOLLOW_PROBE_MS) : MAX_UNFOLLOW_PROBE_MS;
     let checks = 0, probeElapsedMs = 0;
     for (const ranked of candidates) {
       const target = ranked.target;
       const backDelete = "origin" in target && target.origin === "back-delete";
       if (backDelete && ports.allowBackDelete === false) continue;
-      if (rememberedUnfollowSkip(skipMemory, target.id, ports.now(), backDelete ? ["profile_unavailable", "handle_changed"] : undefined)) continue;
+      if (isRememberedUnfollowSkip(skipIndex, target.id, ports.now(), backDelete ? ["profile_unavailable", "handle_changed"] : undefined)) continue;
       const firstCheck = backDelete && ranked.reasons.includes("first_relationship_confirmation_required") &&
         ranked.reasons.every(reason => ["first_relationship_confirmation_required", "disappearance_grace"].includes(reason));
       if (!ranked.ready && !firstCheck) continue;
@@ -116,7 +122,7 @@ export async function runStaleUnfollows(input: {
       const latest = journal.unfollows?.at(-1);
       if (latest && ports.now() < latest.attemptedAt + UNFOLLOW_LIMITS.minimumSpacing)
         return result(attempted ? "recorded" : "no_action", "minimum_spacing");
-      if (checks >= MAX_UNFOLLOW_CHECKS_PER_RUN || (checks > 0 && probeElapsedMs >= MAX_UNFOLLOW_PROBE_MS)) break;
+      if (checks >= MAX_UNFOLLOW_CHECKS_PER_RUN || (checks > 0 && probeElapsedMs >= probeBudgetMs)) break;
       if (ports.deadlineAt !== undefined && ports.now() + UNFOLLOW_SETTLEMENT_MARGIN_MS >= ports.deadlineAt) break;
       checks++;
       const since = ports.now();

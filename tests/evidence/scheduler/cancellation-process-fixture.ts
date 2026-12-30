@@ -133,6 +133,12 @@ async function worker(root: string, mode: Scenario) {
   };
   setRuntime(sdk);
   process.env["SNS_OMOWRIGHT_LOADER"] = new URL("../shared/fixture-loader.ts", import.meta.url).pathname;
+  // Align publish-queue's real-clock deadline to this fixture's synthetic `now` clock while keeping its exact budget.
+  const inheritedEntered = Number(process.env["SNS_PUBLISH_ENTERED_AT"]);
+  const inheritedDeadline = Number(process.env["SNS_FOLLOWERS_DEADLINE_AT"]);
+  if (Number.isSafeInteger(inheritedEntered) && Number.isSafeInteger(inheritedDeadline) && inheritedDeadline > inheritedEntered) {
+    process.env["SNS_FOLLOWERS_DEADLINE_AT"] = String(now + (inheritedDeadline - inheritedEntered));
+  }
   try {
     const code = await runReciprocityCli(["run", "--execute", "--native-api", "--followers-only"], {
       environment: async () => ({ SNS_PERSONA: "eunji", THREADS_USERNAME: owner, THREADS_USER_ID: "7001",

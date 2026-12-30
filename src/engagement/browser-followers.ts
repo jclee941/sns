@@ -9,7 +9,7 @@ import { isRecord as record } from "../config/record";
 const ID = /^[1-9]\d{0,63}$/;
 const USERNAME = /^[a-z0-9._]{1,30}$/;
 /** Full follower inventory stays bounded even when the provider never terminates pagination. */
-export const MAX_FOLLOWER_PAGES = 250;
+export const MAX_FOLLOWER_PAGES = 1_000;
 const FAILURES = ["module_unavailable", "query_contract", "navigation", "auth_required", "identity_mismatch", "owner_mismatch",
   "graphql_errors", "request_failed", "timeout", "empty_response", "malformed_response", "pagination"] as const;
 const blocked = (reason: BrowserBlocked["reason"], detail: string): BrowserBlocked => ({ status: "blocked", reason, detail });

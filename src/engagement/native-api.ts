@@ -35,6 +35,7 @@ async function openNativeApi(options: NativeApiOptions) {
     options.onRateLimit !== undefined && typeof options.onRateLimit !== "function" ||
     options.followRetryAt !== undefined && (!Number.isSafeInteger(options.followRetryAt) || options.followRetryAt < 0) ||
     options.replyContinuationBefore !== undefined && !Number.isSafeInteger(options.replyContinuationBefore) ||
+    options.followerScanBefore !== undefined && !Number.isSafeInteger(options.followerScanBefore) ||
     options.onFollowRateLimit !== undefined && typeof options.onFollowRateLimit !== "function") {
     throw new TypeError("Invalid native API options");
   }
@@ -104,6 +105,7 @@ async function openNativeApi(options: NativeApiOptions) {
     dataDir: options.dataDir ?? process.env["SNS_DATA_DIR"] ?? DEFAULT_DATA_DIR,
     followRetryAt: options.followRetryAt, onFollowRateLimit: options.onFollowRateLimit,
     ...(options.replyContinuationBefore === undefined ? {} : { replyContinuationBefore: options.replyContinuationBefore }),
+    ...(options.followerScanBefore === undefined ? {} : { followerScanBefore: options.followerScanBefore }),
     run: async <T>(work: () => Promise<T>, effect?: boolean) => {
       if (closed) return blocked("closed", "native_api_closed");
       if (options.signal?.aborted) {

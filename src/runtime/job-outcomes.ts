@@ -65,6 +65,8 @@ const DIAGNOSTIC_FIELDS = {
     scope: ["target"], errors: "n", dataPresent: "b", severity: "t", pathHead: "t" },
   native_original_read_blocked: { stage: "t", reason: "t", detail: "t" },
   discovery_follow_cooldown: { retryAt: "n", streak: "n", trigger: "t" },
+  follower_full_scan_paced: { retryAt: "n", consecutiveIncomplete: "n", reason: ["deadline", "incomplete", "malformed", "blocked"] },
+  follower_full_scan_deferred: { retryAt: "n", consecutiveIncomplete: "n", reason: ["deadline", "incomplete", "malformed", "blocked"] },
 } as const satisfies Readonly<Record<string, Readonly<Record<string, DiagnosticField>>>>;
 export type OutcomeDiagnostic = Readonly<Record<string, string | number | boolean>> & { readonly event: keyof typeof DIAGNOSTIC_FIELDS };
 /** The event reduced to allowlisted, well-typed fields; null for any other event. */

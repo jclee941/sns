@@ -24,11 +24,17 @@ export function createNativeReadRequest(context: NativeApiContext, delay: (ms: n
         console.error(JSON.stringify({ event: "native_read_posts_wait_skipped" }));
         return { found: deferred, navigationRetried };
       }
-      // Continuations run on the already verified document, and the page reader rechecks viewer/route and parent.
-      if (!extra.cheapReplyContinuation || timeouts > 0 || navigationRetried) await context.navigate(path);
-      found = await context.page.evaluate(readNativeApiPage, { account, path, now: now(), mode, ...extra });
+      // Continuations run on the already verified document, and the page reader rechecks viewer/route/epoch.
+      const sameDocument = extra.cheapReplyContinuation === true || extra.followerContinuation === true;
+      const renavigated = timeouts > 0 || navigationRetried || viewerRetried;
+      if (!sameDocument || renavigated) await context.navigate(path);
+      const pageInput = renavigated && extra.followerContinuation
+        ? { ...extra, followerContinuation: undefined, expectedEpoch: undefined }
+        : extra;
+      found = await context.page.evaluate(readNativeApiPage, { account, path, now: now(), mode, ...pageInput });
       if (found.status === "ok") break;
-      if (!viewerRetried && found.detail === "native_read_viewer_unavailable" && VIEWER_RETRY_MODES.includes(mode)) {
+      if (!viewerRetried && found.detail === "native_read_viewer_unavailable" &&
+        (VIEWER_RETRY_MODES.includes(mode) || extra.followerContinuation === true)) {
         viewerRetried = true;
         continue;
       }

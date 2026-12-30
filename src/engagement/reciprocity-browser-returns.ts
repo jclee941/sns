@@ -2,6 +2,7 @@ import { accountQuality } from "./account-quality";
 import type { CommenterProof, FollowerMember, FollowerScan, IncomingComment, ReactionCard, ReactionProof, ReplyCard } from "./browser";
 import { readFailureScope } from "./browser";
 import { MAX_FOLLOWER_PAGES } from "./browser-followers";
+import { FOLLOWER_FOLLOW_BACK_MARGIN_MS, FOLLOWER_SCAN_DEADLINE_MARGIN_MS } from "./unfollow-planning";
 import { reactionCardKey, reactionProofKey, sameReaction } from "./browser-reactions";
 import { EXCHANGE, exchangeActive, exchangeStage, requireExchange, settlement } from "./exchange-budget";
 import { validFollowTarget } from "./follow-returns-state";
@@ -274,7 +275,21 @@ export async function runFollowerReturns(options: {
   const startedAt = ports.now(), snapshot = await ports.store.read();
   assertNativeAvailable(snapshot, ports.now(), "web");
   if (ports.now() < snapshot.updatedAt) return { stop: { code: 0, value: { status: "clock_rollback", retryAt: snapshot.updatedAt } } };
-  const scan = fullScan ? await collect(MAX_FOLLOWER_PAGES) : await collect(FOLLOWER_PAGES, drain ? undefined : caughtUp);
+  const deadlineAt = drain ? ports.followersDeadlineAt : undefined;
+  const scanDeadlineReached = () => options.execute && deadlineAt !== undefined &&
+    ports.now() + FOLLOWER_SCAN_DEADLINE_MARGIN_MS >= deadlineAt;
+  if (scanDeadlineReached()) {
+    return { stop: { code: 0, value: { status: "no_action", checkedPosts: 0, skipped: [], unavailable: [], stopReason: "deadline" } } };
+  }
+  let scanStoppedByDeadline = false;
+  const stopPaging = (page: readonly FollowerMember[]) => {
+    if (scanDeadlineReached()) { scanStoppedByDeadline = true; return true; }
+    return !fullScan && !drain && caughtUp(page);
+  };
+  const scan = await collect(
+    fullScan ? MAX_FOLLOWER_PAGES : FOLLOWER_PAGES,
+    fullScan || drain ? (options.execute && deadlineAt !== undefined ? stopPaging : undefined) : stopPaging,
+  );
   switch (scan.status) {
     case "blocked":
       if (scan.reason === "identity_mismatch" || scan.reason === "rate_limit" || readFailureScope(scan) !== "target") return { stop: { code: 1, value: scan } };
@@ -285,6 +300,7 @@ export async function runFollowerReturns(options: {
   if (scan.value.ownerUsername !== options.owner) {
     return { stop: { code: 1, value: { status: "blocked", reason: "identity_mismatch", detail: "followers_owner" } } };
   }
+  const hitScanDeadline = scanStoppedByDeadline || (drain && options.execute && !scan.value.complete && scanDeadlineReached());
   const observedAt = ports.now(), skipped: Record<string, number> = {};
   observeScan?.(scan.value, observedAt);
   const followReturns: FollowReturnEntry[] = [];
@@ -335,6 +351,11 @@ export async function runFollowerReturns(options: {
     requireExchange(settlement(1));
     // The scan's evidence cannot be admitted with a future observation time after a clock rollback.
     if (drain && ports.now() < observedAt) return keep({ code: 0, value: { status: "clock_rollback", retryAt: observedAt } });
+    if (drain && options.execute && deadlineAt !== undefined &&
+      ports.now() + FOLLOWER_FOLLOW_BACK_MARGIN_MS >= deadlineAt) {
+      const result = finished();
+      return keep({ ...result, value: { ...result.value, stopReason: "deadline" } });
+    }
     if (drain && options.execute && ports.now() - startedAt >= FOLLOWER_START_BUDGET_MS) {
       const result = finished();
       return keep({ ...result, value: { ...result.value, stopReason: "follow_back_start_budget" } });
@@ -376,6 +397,9 @@ export async function runFollowerReturns(options: {
     }
   }
   if (drain && followReturns.length > 0) return keep(finished());
+  if (hitScanDeadline) {
+    return keep({ code: 0, value: { status: "no_action", checkedPosts: 0, skipped: [], unavailable: [], stopReason: "deadline" } });
+  }
   return { unavailable: [], followers: followers() };
 }
 

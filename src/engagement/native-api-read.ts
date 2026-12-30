@@ -74,7 +74,7 @@ export function createNativeApiReader(context: NativeApiContext, imageService?: 
   }
   async function read(path: string, mode: NativeReadInput["mode"], { policy, ...extra }:
     Partial<Pick<NativeReadInput, "target" | "after" | "query" | "completeChildren" | "positiveReply" | "exactPostId" | "exactPrior" |
-      "replyPrior" | "cheapReplyContinuation" | "recentOwnContext">> & { readonly policy?: "advisory" | "exact_receipt" } = {}): Promise<BrowserResult<NativeReadValue>> {
+      "replyPrior" | "cheapReplyContinuation" | "followerContinuation" | "expectedEpoch" | "recentOwnContext">> & { readonly policy?: "advisory" | "exact_receipt" } = {}): Promise<BrowserResult<NativeReadValue>> {
     if (stopped) return stopped.failure;
     const { found, navigationRetried } = await request({ path, mode, ...extra });
     if (found.status === "ok") return found;
@@ -501,9 +501,18 @@ export function createNativeApiReader(context: NativeApiContext, imageService?: 
       if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > MAX_FOLLOWER_PAGES) return webBlocked("invalid_input", "native_read_followers_pages");
       const rows = new Map<string, NativeReadValue["members"][number]>(), conflicts = new Set<string>(), cursors = new Set<string>();
       let after: string | null = null, pages = 0, complete = false, malformed = 0;
+      let documentEpoch: number | undefined;
       while (pages < maxPages) {
-        const found = await read(`/@${account.username}`, "followers", { after });
+        if (context.followerScanBefore !== undefined && now() >= context.followerScanBefore) break;
+        const found = await read(`/@${account.username}`, "followers", {
+          after,
+          ...(after !== null ? {
+            followerContinuation: true as const,
+            ...(documentEpoch === undefined ? {} : { expectedEpoch: documentEpoch }),
+          } : {}),
+        });
         if (found.status === "blocked") return found;
+        if (found.value.documentEpoch !== undefined) documentEpoch = found.value.documentEpoch;
         pages++; malformed += found.value.malformed;
         for (const row of found.value.members) {
           if (row.id === account.webId || row.username === account.username) continue;
@@ -513,6 +522,7 @@ export function createNativeApiReader(context: NativeApiContext, imageService?: 
         }
         if (!found.value.more) { complete = true; break; }
         if (caughtUp?.(found.value.members.filter(row => row.id !== account.webId && row.username !== account.username))) break;
+        if (context.followerScanBefore !== undefined && now() >= context.followerScanBefore) break;
         if (!found.value.after || cursors.has(found.value.after)) return missing("followers_pagination", "instance");
         cursors.add(found.value.after); after = found.value.after;
       }
