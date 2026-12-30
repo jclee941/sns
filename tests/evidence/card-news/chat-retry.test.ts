@@ -86,7 +86,7 @@ test("the retry pause never outlives the generation budget", async () => {
 });
 
 test("card judge defaults and vision fallback use active registry role models", () => {
-  expect(DEFAULT_CARD_JUDGE_MODEL).toBe(MODEL_IDS.hydrogen);
+  expect(DEFAULT_CARD_JUDGE_MODEL).toBe(MODEL_IDS.helium);
   expect(CARD_VISION_FALLBACK_MODEL).toBe(MODEL_IDS.neon);
 });
 
