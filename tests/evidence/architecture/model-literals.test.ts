@@ -160,7 +160,7 @@ test("Scope A: no un-allowlisted model literals, env defaults, pins, base URLs, 
 }, 30_000);
 
 test("Scope B: tests reference constants or synthetic IDs and never hardcode current MODEL_IDS values", () => {
-  const sampleId = MODEL_IDS.hydrogen;
+  const sampleId = MODEL_IDS.helium;
   expect(collectMatches(`const m = ${JSON.stringify(sampleId)};`, CURRENT_IDS_PATTERN)).toEqual([sampleId]);
   expect(collectMatches('const old = "flow-nano-banana-pro"; const gpt = "gpt-image-2.5";', CURRENT_IDS_PATTERN)).toEqual([]);
   expect(collectMatches(`const longer = ${JSON.stringify(`${sampleId}-v2`)};`, CURRENT_IDS_PATTERN)).toEqual([]);

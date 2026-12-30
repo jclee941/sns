@@ -12,26 +12,26 @@
  *   node overrides in the same rollout when bumping a live model ID.
  */
 export const MODEL_IDS = {
-  hydrogen: "gemini-4-hydrogen",
+  helium: "gemini-helium",
   neon: "gemini-4-neon",
-  aisHydrogen: "ais-4-hydrogen",
+  aisHelium: "ais-helium",
   aisNeon: "ais-4-neon",
   nanoBanana: "gemini-nano-banana-2.1",
   flow: "flow-nano-banana-3",
 } as const;
 
-export const DEFAULT_COMMENT_MODEL = MODEL_IDS.hydrogen;
+export const DEFAULT_COMMENT_MODEL = MODEL_IDS.helium;
 export const DEFAULT_POST_LLM_MODEL = MODEL_IDS.neon;
 export const DEFAULT_CARD_LLM_MODEL = MODEL_IDS.neon;
-export const DEFAULT_CARD_JUDGE_MODEL = MODEL_IDS.hydrogen;
+export const DEFAULT_CARD_JUDGE_MODEL = MODEL_IDS.helium;
 export const CARD_VISION_FALLBACK_MODEL = MODEL_IDS.neon;
 export const DEFAULT_MODEL_CHAIN = [
-  MODEL_IDS.hydrogen,
-  MODEL_IDS.aisHydrogen,
+  MODEL_IDS.helium,
+  MODEL_IDS.aisHelium,
   MODEL_IDS.aisNeon,
 ] as const;
-export const AUTOFIX_MODEL = MODEL_IDS.hydrogen;
-export const DEFAULT_PR_REVIEW_MODEL = MODEL_IDS.hydrogen;
+export const AUTOFIX_MODEL = MODEL_IDS.helium;
+export const DEFAULT_PR_REVIEW_MODEL = MODEL_IDS.helium;
 
 export const NANO_BANANA_IMAGE_MODEL = MODEL_IDS.nanoBanana;
 export const FLOW_IMAGE_MODEL = MODEL_IDS.flow;

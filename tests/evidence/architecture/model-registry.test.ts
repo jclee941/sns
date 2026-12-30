@@ -82,14 +82,14 @@ test("I2: every role export derives from MODEL_IDS and re-exports match", () => 
   expect(validateRegistryMembership([["BAD_MODEL", "gemini-0-unregistered"]], allowed)).toEqual(["BAD_MODEL:gemini-0-unregistered"]);
 
   // Canonical role-mapping pins (moved here from feature tests).
-  expect(models.DEFAULT_COMMENT_MODEL).toBe(models.MODEL_IDS.hydrogen);
+  expect(models.DEFAULT_COMMENT_MODEL).toBe(models.MODEL_IDS.helium);
   expect(models.DEFAULT_POST_LLM_MODEL).toBe(models.MODEL_IDS.neon);
   expect(models.DEFAULT_CARD_LLM_MODEL).toBe(models.MODEL_IDS.neon);
-  expect(models.DEFAULT_CARD_JUDGE_MODEL).toBe(models.MODEL_IDS.hydrogen);
+  expect(models.DEFAULT_CARD_JUDGE_MODEL).toBe(models.MODEL_IDS.helium);
   expect(models.CARD_VISION_FALLBACK_MODEL).toBe(models.MODEL_IDS.neon);
-  expect(models.DEFAULT_MODEL_CHAIN).toEqual([models.MODEL_IDS.hydrogen, models.MODEL_IDS.aisHydrogen, models.MODEL_IDS.aisNeon]);
-  expect(models.AUTOFIX_MODEL).toBe(models.MODEL_IDS.hydrogen);
-  expect(models.DEFAULT_PR_REVIEW_MODEL).toBe(models.MODEL_IDS.hydrogen);
+  expect(models.DEFAULT_MODEL_CHAIN).toEqual([models.MODEL_IDS.helium, models.MODEL_IDS.aisHelium, models.MODEL_IDS.aisNeon]);
+  expect(models.AUTOFIX_MODEL).toBe(models.MODEL_IDS.helium);
+  expect(models.DEFAULT_PR_REVIEW_MODEL).toBe(models.MODEL_IDS.helium);
   expect(models.NANO_BANANA_IMAGE_MODEL).toBe(models.MODEL_IDS.nanoBanana);
   expect(models.FLOW_IMAGE_MODEL).toBe(models.MODEL_IDS.flow);
 
