@@ -75,6 +75,8 @@ export interface HealthResult {
   readonly reason?: string;
   /** Issue sync on `execute`: `unconfigured` without the issue env path, `disabled` when its grant is absent or ambiently off. */
   readonly issues?: "unconfigured" | "disabled" | "synced" | "busy" | "error";
+  /** Signed T3 Code defect webhook sync on `execute`: `unconfigured` without its env path, `disabled` without a protected grant. */
+  readonly defectWebhook?: "unconfigured" | "disabled" | "synced" | "sent" | "busy" | "error";
 }
 
 export interface HealthPorts {

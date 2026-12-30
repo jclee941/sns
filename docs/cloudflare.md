@@ -26,13 +26,14 @@
    - **상류 프록시(SOCKS5/HTTP)**: `SNS_UPSTREAM_PROXY_HOST`, `SNS_UPSTREAM_PROXY_SOCKS_PORT`, `SNS_UPSTREAM_PROXY_HTTP_PORT`, `SNS_UPSTREAM_PROXY_USER`, `SNS_UPSTREAM_PROXY_PASS`
    - **외부 연동 키**: `COUPANG_PARTNERS_ACCESS_KEY`, `COUPANG_PARTNERS_SECRET_KEY`, `DATA_GO_KR_SERVICE_KEY`, `SNS_DEAL_CHANNEL_ID`
    - **공개/런타임 설정**: `SNS_PUBLIC_BASE_URL`, `SNS_DEFAULT_LLM_BASE_URL` (예: `https://llm.example.invalid/v1`, LiteLLM 게이트웨이), `SNS_NO_PROXY_EXTRA` (게이트웨이 호스트명을 쉼표로 나열해 주거용 프록시 우회)
+   - **T3 Code 결함 수신 웹훅(선택)**: `SNS_T3_DEFECT_WEBHOOK_ENABLED` (`true`), `SNS_T3_DEFECT_WEBHOOK_URL` (HTTPS), `SNS_T3_DEFECT_WEBHOOK_SECRET` (HMAC-SHA256) — `0600` `/run/sns-cf-secrets/t3-defect.env`로 분리해 `[program:report-health]`에만 전달하며, 워치독 결함 및 `/run/sns-r2-status.json`·`/run/sns-proxy-status.json` 연속 이상(2틱)을 서명된 `sns.defect` 이벤트로 발신합니다.
 3. 배포 및 재기동:
    ```bash
    (cd cloudflare && bunx wrangler deploy --config wrangler.local.jsonc)
    ```
    `SNS_CF_MODE` 시크릿 또는 컨테이너 이미지 다이제스트가 변경되면 `SnsContainer`가 다음 요청·알람·크론에서 기존 컨테이너에 `SIGTERM`(R2 flush 포함)을 보내고 새 모드·이미지로 자동 재기동합니다.
 
-시크릿은 컨테이너 기동 시 `0600` 개별 파일(`/run/sns-cf-secrets/{proxy,r2,coupang,public-data,runtime-config}.env`)로 분리된 뒤 환경에서 `unset`됩니다. Chromium 프로세스는 `NO_PROXY`, `no_proxy`, `SNS_PUBLIC_BASE_URL`, `SNS_DEFAULT_LLM_BASE_URL`, `SNS_NO_PROXY_EXTRA` 및 외부 연동 시크릿을 상속하지 않습니다.
+시크릿은 컨테이너 기동 시 `0600` 개별 파일(`/run/sns-cf-secrets/{proxy,r2,coupang,public-data,runtime-config,t3-defect}.env`)로 분리된 뒤 환경에서 `unset`됩니다. Chromium 프로세스는 `NO_PROXY`, `no_proxy`, `SNS_PUBLIC_BASE_URL`, `SNS_DEFAULT_LLM_BASE_URL`, `SNS_NO_PROXY_EXTRA` 및 외부 연동 시크릿을 상속하지 않습니다.
 
 ## 페르소나 오버라이드 (`/state/personas.json`)
 
@@ -66,7 +67,7 @@
 
 ## 상류 프록시 헬스 프로브
 
-`proxy-bridge`의 `127.0.0.1:8119/health`는 기본값으로 `https://cloudflare.com/cdn-cgi/trace`(우선) → `https://ipinfo.io/json`(429/5xx 등 일시 장애 시 폴백) 순서로 5분 캐시/주기로 출구 국가(`KR`)를 검증합니다. `SNS_PROXY_HEALTH_URL`을 명시하면 해당 단일 URL만 사용하며, 출구 국가 불일치(`country_mismatch`) 응답에는 폴백하지 않고 fail-closed 래치를 유지합니다.
+`proxy-bridge`의 `127.0.0.1:8119/health`는 기본값으로 `https://cloudflare.com/cdn-cgi/trace`(우선) → `https://ipinfo.io/json`(429/5xx 등 일시 장애 시 폴백) 순서로 5분 캐시/주기로 출구 국가(`KR`)를 검증하고, `SNS_PROXY_STATUS_PATH`(`/run/sns-proxy-status.json`)에 최신 스냅샷을 원자 기록합니다. `SNS_PROXY_HEALTH_URL`을 명시하면 해당 단일 URL만 사용하며, 출구 국가 불일치(`country_mismatch`) 응답에는 폴백하지 않고 fail-closed 래치를 유지합니다.
 
 ## WAF / Security Level 예외 규칙
 

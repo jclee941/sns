@@ -27,6 +27,9 @@ interface Env {
   SNS_PUBLIC_BASE_URL?: string;
   SNS_DEFAULT_LLM_BASE_URL?: string;
   SNS_NO_PROXY_EXTRA?: string;
+  SNS_T3_DEFECT_WEBHOOK_ENABLED?: string;
+  SNS_T3_DEFECT_WEBHOOK_URL?: string;
+  SNS_T3_DEFECT_WEBHOOK_SECRET?: string;
 }
 
 interface StoredSnapshot {
@@ -131,6 +134,9 @@ export class SnsContainer extends DurableObject<Env> {
       "SNS_PUBLIC_BASE_URL",
       "SNS_DEFAULT_LLM_BASE_URL",
       "SNS_NO_PROXY_EXTRA",
+      "SNS_T3_DEFECT_WEBHOOK_ENABLED",
+      "SNS_T3_DEFECT_WEBHOOK_URL",
+      "SNS_T3_DEFECT_WEBHOOK_SECRET",
     ] as const;
     for (const key of keys) {
       const value = this.env[key];

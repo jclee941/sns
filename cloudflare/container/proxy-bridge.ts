@@ -2,7 +2,9 @@
 // - SOCKS5 (no-auth, localhost only) -> upstream RFC1929 SOCKS5 (preserves ATYP=0x03 domains for remote DNS)
 // - HTTP/HTTPS CONNECT (no-auth, localhost only) -> upstream authenticated HTTP proxy
 // - Health endpoint on 127.0.0.1:8119/health verifying exit country === "KR" via Cloudflare trace (+ ipinfo.io fallback, 5m cache)
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { BlockList, connect, createServer, isIP, type Socket } from "node:net";
+import { dirname } from "node:path";
 
 const PRIVATE_IPV4 = new BlockList();
 for (const [address, prefix] of [
@@ -129,6 +131,7 @@ export interface ProxyBridgeConfig {
   readonly healthCacheFailMs: number;
   readonly healthPollIntervalMs: number;
   readonly connectTimeoutMs: number;
+  readonly statusFilePath?: string;
 }
 
 export interface HealthSnapshot {
@@ -171,6 +174,7 @@ export function loadProxyConfig(env: Readonly<Record<string, string | undefined>
     healthCacheFailMs: 15_000,
     healthPollIntervalMs: 300_000,
     connectTimeoutMs: 15_000,
+    statusFilePath: (env["SNS_PROXY_STATUS_PATH"] ?? "").trim(),
   };
 }
 
@@ -363,6 +367,31 @@ export function startProxyBridge(config: ProxyBridgeConfig): RunningProxyBridge 
   let cachedHealth: HealthSnapshot | null = null;
   let inFlightHealth: Promise<HealthSnapshot> | null = null;
   let countryMismatchLatched = false;
+  let closing = false;
+  const closeController = new AbortController();
+  let statusWriteChain: Promise<void> = Promise.resolve();
+  let statusWriteSeq = 0;
+
+  function recordHealth(snapshot: HealthSnapshot): HealthSnapshot {
+    if (closing) return cachedHealth ?? snapshot;
+    cachedHealth = snapshot;
+    if (config.statusFilePath) {
+      const target = config.statusFilePath;
+      const tmp = `${target}.tmp.${process.pid}.${++statusWriteSeq}`;
+      const body = JSON.stringify(snapshot) + "\n";
+      statusWriteChain = statusWriteChain
+        .then(async () => {
+          try {
+            await mkdir(dirname(target), { recursive: true });
+            await writeFile(tmp, body, { mode: 0o600 });
+            await rename(tmp, target);
+          } catch {
+            await unlink(tmp).catch(() => {});
+          }
+        });
+    }
+    return snapshot;
+  }
   const isCountryMismatchBlocked = () => countryMismatchLatched;
 
   const socksServer = createServer({ allowHalfOpen: false }, client => {
@@ -638,7 +667,7 @@ export function startProxyBridge(config: ProxyBridgeConfig): RunningProxyBridge 
     if (inFlightHealth !== null) return inFlightHealth;
     inFlightHealth = (async () => {
       if (!configured) {
-        return (cachedHealth = { ok: false, reason: "upstream_proxy_not_configured", checkedAt: Date.now() });
+        return recordHealth({ ok: false, reason: "upstream_proxy_not_configured", checkedAt: Date.now() });
       }
       const proxyUrl = `http://${config.listenHost}:${actualHttpPort()}`;
       const perProbeTimeoutMs = probeUrls.length > 1 ? 6_000 : 12_000;
@@ -651,7 +680,7 @@ export function startProxyBridge(config: ProxyBridgeConfig): RunningProxyBridge 
             const response = await fetch(probeUrl, {
               proxy: proxyUrl,
               redirect: "manual",
-              signal: AbortSignal.timeout(perProbeTimeoutMs),
+              signal: AbortSignal.any([closeController.signal, AbortSignal.timeout(perProbeTimeoutMs)]),
               headers: { accept: "application/json, text/plain;q=0.9" },
             });
             if (!response.ok) {
@@ -680,13 +709,12 @@ export function startProxyBridge(config: ProxyBridgeConfig): RunningProxyBridge 
               checkedAt: Date.now(),
             };
             // Never fall back to another probe on an authoritative country_mismatch response.
-            cachedHealth = snapshot;
-            return snapshot;
+            return recordHealth(snapshot);
           } catch (err) {
             lastReason = err instanceof Error ? err.name : "probe_failed";
           }
         }
-        return (cachedHealth = { ok: false, reason: lastReason, checkedAt: Date.now() });
+        return recordHealth({ ok: false, reason: lastReason, checkedAt: Date.now() });
       } finally {
         inFlightHealth = null;
       }
@@ -731,6 +759,8 @@ export function startProxyBridge(config: ProxyBridgeConfig): RunningProxyBridge 
     get httpPort() { return actualHttpPort(); },
     get healthPort() { return healthServer.port ?? config.healthPort; },
     async close(graceMs = 0) {
+      closing = true;
+      closeController.abort();
       if (healthTimer) clearInterval(healthTimer);
       await healthServer.stop(true);
       const socksClosed = new Promise<void>(resolve => socksServer.close(() => resolve()));
@@ -743,7 +773,8 @@ export function startProxyBridge(config: ProxyBridgeConfig): RunningProxyBridge 
       }
       for (const s of openSockets) s.destroy();
       openSockets.clear();
-      await Promise.all([socksClosed, httpClosed]);
+      await inFlightHealth?.catch(() => {});
+      await Promise.all([socksClosed, httpClosed, statusWriteChain]);
     },
   };
 }

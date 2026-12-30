@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer, connect, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   isDisallowedConnectTarget,
   isUpstreamConfigured,
@@ -427,5 +430,114 @@ describe("proxy-bridge", () => {
     expect(body3.country).toBe("KR");
     expect(body3.colo).toBe("HKG");
     expect(secondaryHits).toBe(2);
+  });
+
+  test("atomically persists latest health snapshot when statusFilePath is configured", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sns-proxy-status-"));
+    closers.push(async () => { rmSync(dir, { recursive: true, force: true }); });
+    const statusFilePath = join(dir, "sns-proxy-status.json");
+
+    const baseCfg = loadProxyConfig({
+      SNS_PROXY_SOCKS_PORT: "0",
+      SNS_PROXY_HTTP_PORT: "0",
+      SNS_PROXY_HEALTH_PORT: "0",
+      SNS_PROXY_STATUS_PATH: statusFilePath,
+    });
+    expect(baseCfg.statusFilePath).toBe(statusFilePath);
+    const bridge = startProxyBridge(baseCfg);
+    const res = await fetch(`http://127.0.0.1:${bridge.healthPort}/health`);
+    expect(res.status).toBe(503);
+    await bridge.close();
+
+    const persisted = JSON.parse(readFileSync(statusFilePath, "utf8")) as { ok?: boolean; reason?: string; checkedAt?: number };
+    expect(persisted.ok).toBe(false);
+    expect(persisted.reason).toBe("upstream_proxy_not_configured");
+    expect(typeof persisted.checkedAt).toBe("number");
+    expect(statSync(statusFilePath).mode & 0o777).toBe(0o600);
+    expect(readdirSync(dir)).toEqual(["sns-proxy-status.json"]);
+  });
+
+  test("cleans up temp file on rename failure and never overwrites status with false error during close()", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sns-proxy-status-edge-"));
+    closers.push(async () => { rmSync(dir, { recursive: true, force: true }); });
+
+    // 1. Target path is a directory so rename fails: no orphan .tmp files remain.
+    const dirTarget = join(dir, "occupied-target");
+    mkdirSync(dirTarget);
+    const failCfg = loadProxyConfig({
+      SNS_PROXY_SOCKS_PORT: "0",
+      SNS_PROXY_HTTP_PORT: "0",
+      SNS_PROXY_HEALTH_PORT: "0",
+      SNS_PROXY_STATUS_PATH: dirTarget,
+    });
+    const failBridge = startProxyBridge(failCfg);
+    await fetch(`http://127.0.0.1:${failBridge.healthPort}/health`);
+    await failBridge.close();
+    expect(readdirSync(dir)).toEqual(["occupied-target"]);
+
+    // 2. Closing while an in-flight health probe is hanging preserves prior ok:true snapshot.
+    const statusFilePath = join(dir, "live-status.json");
+    let hangNext = false;
+    let hangStarted!: () => void;
+    const hung = new Promise<void>(resolve => { hangStarted = resolve; });
+    let releaseHang!: () => void;
+    const unblockHang = new Promise<void>(resolve => { releaseHang = resolve; });
+    const probeServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch() {
+        if (!hangNext) return new Response("loc=KR\ncolo=HKG\n", { headers: { "content-type": "text/plain" } });
+        hangStarted();
+        await unblockHang;
+        return new Response("loc=KR\ncolo=HKG\n", { headers: { "content-type": "text/plain" } });
+      },
+    });
+    closers.push(async () => { releaseHang(); await probeServer.stop(true); });
+
+    const fakeUpstream = createServer(socket => {
+      socket.once("data", chunk => {
+        const firstLine = chunk.toString("latin1").split("\r\n", 1)[0] ?? "";
+        const m = /^GET\s+(http:\/\/[^ ]+)\s+HTTP\/1\.[01]$/.exec(firstLine);
+        if (!m) { socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"); return; }
+        const u = new URL(m[1]!);
+        const up = connect({ host: u.hostname, port: Number(u.port || 80) }, () => {
+          up.write(`GET ${u.pathname}${u.search} HTTP/1.1\r\nHost: ${u.host}\r\nConnection: close\r\n\r\n`);
+          up.pipe(socket);
+        });
+      });
+    });
+    await new Promise<void>(resolve => fakeUpstream.listen(0, "127.0.0.1", resolve));
+    const upPort = (fakeUpstream.address() as { port: number }).port;
+    closers.push(() => new Promise<void>(r => fakeUpstream.close(() => r())));
+
+    const baseCfg = loadProxyConfig({
+      SNS_PROXY_SOCKS_PORT: "0",
+      SNS_PROXY_HTTP_PORT: "0",
+      SNS_PROXY_HEALTH_PORT: "0",
+      SNS_UPSTREAM_PROXY_HOST: "127.0.0.1",
+      SNS_UPSTREAM_PROXY_SOCKS_PORT: String(upPort),
+      SNS_UPSTREAM_PROXY_HTTP_PORT: String(upPort),
+      SNS_UPSTREAM_PROXY_USER: "u",
+      SNS_UPSTREAM_PROXY_PASS: "p",
+      SNS_PROXY_STATUS_PATH: statusFilePath,
+    });
+    const bridge = startProxyBridge({
+      ...baseCfg,
+      healthUrl: `http://127.0.0.1:${probeServer.port}/cdn-cgi/trace`,
+      healthUrls: [`http://127.0.0.1:${probeServer.port}/cdn-cgi/trace`],
+    });
+
+    const okRes = await fetch(`http://127.0.0.1:${bridge.healthPort}/health?fresh=1`);
+    expect(okRes.status).toBe(200);
+    hangNext = true;
+    const inFlightReq = fetch(`http://127.0.0.1:${bridge.healthPort}/health?fresh=1`).catch(() => null);
+    await hung;
+    await bridge.close();
+    releaseHang();
+    await inFlightReq;
+
+    const afterClose = JSON.parse(readFileSync(statusFilePath, "utf8")) as { ok?: boolean; country?: string };
+    expect(afterClose.ok).toBe(true);
+    expect(afterClose.country).toBe("KR");
   });
 });

@@ -5,6 +5,7 @@ import { checkHealth, executeHealth, parseHealthConfig } from "./health";
 import type { HealthResult } from "./health";
 import { githubClient, syncErrorIssues } from "./error-issues";
 import type { GithubPort } from "./error-issues";
+import { parseDefectCooldownMs, syncT3DefectWebhook, validateT3DefectWebhookUrl } from "./t3-defect-webhook";
 
 export interface HealthCliPorts {
   readonly ambient: Readonly<Record<string, string | undefined>>;
@@ -13,6 +14,7 @@ export interface HealthCliPorts {
   readonly transport: ReviewTelegramTransport;
   readonly now: () => number;
   readonly github?: (token: string, signal: AbortSignal) => GithubPort;
+  readonly defectWebhookFetch?: typeof fetch;
 }
 const defaults: HealthCliPorts = { ambient: process.env, readConfig: path => Bun.file(path).json(),
   readCredentials: readEnv, transport: defaultReviewTelegramTransport, now: Date.now };
@@ -58,6 +60,40 @@ export async function runHealth(args: readonly string[], ports: HealthCliPorts =
       } catch { issues = "error"; }
     }
     checked = { ...checked, issues };
+    // Signed T3 Code defect webhook: grant comes only from the protected env file (ambient may only restrict).
+    // Fail-open on transport/config errors so Slack/Telegram watchdog alerts are never blocked.
+    const defectEnvPath = ports.ambient["SNS_T3_DEFECT_WEBHOOK_ENV_PATH"];
+    let defectWebhook: HealthResult["defectWebhook"] = defectEnvPath ? "disabled" : "unconfigured";
+    if (defectEnvPath && ports.ambient["SNS_T3_DEFECT_WEBHOOK_ENABLED"] !== "false") {
+      let defectEnv: Record<string, string> | null = null;
+      try {
+        defectEnv = await ports.readCredentials(defectEnvPath);
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) defectWebhook = "error";
+      }
+      if (defectEnv !== null && defectEnv["SNS_T3_DEFECT_WEBHOOK_ENABLED"] === "true") {
+        try {
+          const validUrl = validateT3DefectWebhookUrl(defectEnv["SNS_T3_DEFECT_WEBHOOK_URL"] ?? "");
+          const hmacSecret = (defectEnv["SNS_T3_DEFECT_WEBHOOK_SECRET"] ?? "").trim();
+          const r2StatusPath = ports.ambient["SNS_CF_R2_STATUS_PATH"];
+          const proxyStatusPath = ports.ambient["SNS_CF_PROXY_STATUS_PATH"];
+          defectWebhook = await syncT3DefectWebhook({
+            result: checked,
+            ledgerPath: `${config.ledgerPath}.t3-defect.json`,
+            webhookUrl: validUrl,
+            hmacSecret,
+            cooldownMs: parseDefectCooldownMs(defectEnv["SNS_T3_DEFECT_WEBHOOK_COOLDOWN_MS"]),
+            ...(r2StatusPath || proxyStatusPath
+              ? { infraPaths: { ...(r2StatusPath ? { r2StatusPath } : {}), ...(proxyStatusPath ? { proxyStatusPath } : {}) } }
+              : {}),
+            ...(ports.defectWebhookFetch ? { fetch: ports.defectWebhookFetch } : {}),
+          });
+        } catch {
+          defectWebhook = "error";
+        }
+      }
+    }
+    checked = { ...checked, defectWebhook };
     if (config.provider === "slack") {
       if (config.channelId === undefined)
         return { code: 0, value: { ...checked, status: "no_action", reason: "alert_topic_not_configured" } };
