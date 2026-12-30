@@ -142,7 +142,7 @@ async function loadPublicData(config: CardConfig, port: CardGenerationPorts["pub
 }
 
 export async function generateCardNews(config: CardConfig, previousTopics: readonly string[],
-  injected?: CardGenerationPorts | Pick<CardGenerationPorts, "publicData" | "loadPerformance">): Promise<CardNews> {
+  injected?: CardGenerationPorts | Pick<CardGenerationPorts, "publicData" | "loadPerformance" | "loadStyleFeedback">): Promise<CardNews> {
   const ports = injected !== undefined && "photo" in injected ? injected : undefined;
   const service: CardGenerationPorts = ports ?? {
     photo: bunPhotoService(config), render: renderCards, layout: measureCardLayout, detectText: detectCardImageText,
@@ -183,10 +183,15 @@ export async function generateCardNews(config: CardConfig, previousTopics: reado
   let selectedArticles: CardNews["articles"], coverHook: CardCoverHook | undefined;
   if (subject !== undefined) {
     const now = service.photo.now().getTime();
+    const topCaptionStyles = ports !== undefined
+      ? ports.topCaptionStyles ?? []
+      : injected?.loadStyleFeedback !== undefined
+        ? await injected.loadStyleFeedback(now)
+        : [];
     const trend: SelectedTrend = { key: subject.key, title: subject.title, facts: subject.facts, news: subject.news,
       source: "public-data", traffic: 0, publishedAt: new Date(now).toISOString(),
       category: subject.kind === "benefit" ? "society" : "finance", tone: "neutral" };
-    const messages = publicDataMessages(trend, subject, previousTopics), schema = newsCopySchema(trend.key);
+    const messages = publicDataMessages(trend, subject, previousTopics, topCaptionStyles), schema = newsCopySchema(trend.key);
     // Owner 2026-11-23 "모든규칙빼" holds for data cards too: wording is the prompt's business. Only the fact builder's own
     // shortening mark is refused, because printing it would show an unfinished official sentence.
     const validate = (output: unknown) => {
@@ -239,6 +244,11 @@ Show a relevant physical setting, not an unrelated desk or books. Do not suggest
       : injected?.loadPerformance !== undefined
         ? await injected.loadPerformance(trends.now())
         : {};
+    const topCaptionStyles = ports !== undefined
+      ? ports.topCaptionStyles ?? []
+      : injected?.loadStyleFeedback !== undefined
+        ? await injected.loadStyleFeedback(trends.now())
+        : [];
     timeLeft();
     const articles = ports === undefined ? publicArticlePorts : ports.articles;
     const report = ports?.report ?? (event => console.error(JSON.stringify(event)));
@@ -360,7 +370,7 @@ Show a relevant physical setting, not an unrelated desk or books. Do not suggest
         attempts++;
         attempted.add(trend);
         emit(topic, "selected", "ready", trend, attempts);
-        const messages = newsCopyMessages(trend, dayCoverHook, exclusions);
+        const messages = newsCopyMessages(trend, dayCoverHook, exclusions, topCaptionStyles);
         // An owner-named topic has no next topic, so a rejected copy is requested again for it within the same attempt cap.
         const schema = newsCopySchema(trend.key);
         const validate = (output: unknown) => validateNewsCardCopy(output, trend);

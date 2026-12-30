@@ -7,6 +7,7 @@ import { complete, originalPostLength } from "./writer";
 import { WEBTOON_PANEL_COUNT, WEBTOON_THEME } from "./webtoon-policy";
 import { postClosing } from "./post-closing";
 import { STORY_PROMOTION, writeStory } from "./story";
+import type { StoryStyle } from "./style-profile";
 
 const TOPIC_MAX = 40, SCENE_MIN = 12, SCENE_MAX = 600, DIALOGUE_MAX = 28;
 const SERIES_HEADING = "은지의 썰 만화\n\n";
@@ -118,14 +119,20 @@ export const recentWebtoonTopics = (history: readonly NormalDraft[]): readonly s
 export async function writeWebtoonScript(history: readonly NormalDraft[], options: {
   readonly environment: Readonly<Record<string, string>>; readonly signal: AbortSignal; readonly fetch?: typeof fetch;
   readonly inspiration?: readonly { readonly title: string; readonly excerpt: string }[];
+  readonly topStyles?: readonly StoryStyle[];
 }): Promise<WebtoonScript> {
   const recent = recentWebtoonTopics(history), ask = webtoonAsksReader(history.length);
-  const { inspiration, ...transport } = options;
+  const { inspiration, topStyles, ...transport } = options;
   const scope = TOPICS[history.length % TOPICS.length]!;
   const details = personaLife(PERSONAS.eunji, scope.areas);
   const detail = details[Math.floor(history.length / TOPICS.length) % details.length];
   const topic = [scope.label, detail?.text].filter(Boolean).join(" · ");
-  const story = await writeStory({ topic, recentTopics: recent, inspiration }, transport);
+  const story = await writeStory({
+    topic,
+    recentTopics: recent,
+    inspiration,
+    ...(topStyles?.length ? { topStyles } : {}),
+  }, transport);
   transport.signal.throwIfAborted();
   const script = await complete([
     { role: "system", content: `story는 화자가 직접 겪은 형식으로 쓴 창작 썰 원문이다. 화자를 은지로 그려서 이 한 편을 한국어 4컷 만화로 각색한다. 은지의 허구 설정: ${PERSONAS.eunji.profile}
