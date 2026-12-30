@@ -71,3 +71,30 @@ test(`${ENTRY} starts a valid job, reports ready and drains cleanly on SIGTERM`,
   // No tick ran, so no child was spawned and no outcome was recorded.
   expect(await readdir(outcomes)).toEqual([]);
 });
+
+test(`${ENTRY} consumes and cleans up expired or corrupt unadmitted markers on startup without crashing`, async () => {
+  const outcomes = await mkdtemp(join(root, "unadmitted-"));
+  await writeFile(join(outcomes, "exchange.unadmitted.json"), "{corrupt");
+  const corrupt = launch(ENTRY, ["exchange"], outcomes);
+  const first = JSON.parse(await firstLine(corrupt.stdout)) as Record<string, unknown>;
+  expect(first).toMatchObject({ event: "unadmitted_error", job: "exchange", reason: "unadmitted_read_failed" });
+  expect(await firstLine(corrupt.stderr)).toBe("sigterm-armed");
+  corrupt.kill("SIGTERM");
+  expect(await corrupt.exited).toBe(0);
+  expect(await readdir(outcomes)).toEqual([]);
+
+  const expiredAt = Date.parse("2026-01-01T00:02:00+09:00");
+  await writeFile(join(outcomes, "exchange.unadmitted.json"), JSON.stringify({
+    version: 1, job: "exchange", requestedAt: expiredAt, abandonedAt: expiredAt + 5_000,
+  }));
+  const expired = launch(ENTRY, ["exchange"], outcomes);
+  expect(await firstLine(expired.stderr)).toBe("sigterm-armed");
+  expired.kill("SIGTERM");
+  expect(await expired.exited).toBe(0);
+  const lines = (await new Response(expired.stdout).text()).trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
+  expect(lines).toEqual(expect.arrayContaining([
+    expect.objectContaining({ event: "ready", job: "exchange" }),
+    expect.objectContaining({ event: "resume_unadmitted_skipped", job: "exchange", reason: "slot_expired" }),
+  ]));
+  expect(await readdir(outcomes)).toEqual([]);
+});

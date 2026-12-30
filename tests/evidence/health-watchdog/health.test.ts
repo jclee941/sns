@@ -278,14 +278,20 @@ test("an outcome older than the longest schedule gap plus the job timeout and gr
     expect.objectContaining({ id: "stale:review-buttons:review-buttons-run", kind: "stale_outcome" })]);
 });
 
-test("the split follower schedule uses the actual 19-minute maximum gap, retaining the 10-minute timeout and grace", async () => {
+test("the split engagement schedules use their exact maximum gaps without relaxing the 10-minute grace", async () => {
   const { config, outcome } = await fixture();
-  await outcome("followers");
-  const pending = { ...config, jobs: ["followers"] };
-  const limit = now + (19 + 10 + 10) * 60_000;
-  expect((await checkHealth(pending, limit)).findings).toEqual([]);
-  expect((await checkHealth(pending, limit + 1)).findings).toContainEqual(
-    expect.objectContaining({ kind: "stale_outcome", job: "followers" }));
+  for (const [job, maxGapMin, timeoutMin] of [
+    ["followers", 16, 10],
+    ["exchange", 31, 20],
+    ["invitations", 30, 15],
+  ] as const) {
+    await outcome(job);
+    const pending = { ...config, jobs: [job] };
+    const limit = now + (maxGapMin + timeoutMin + 10) * 60_000;
+    expect((await checkHealth(pending, limit)).findings).toEqual([]);
+    expect((await checkHealth(pending, limit + 1)).findings).toContainEqual(
+      expect.objectContaining({ kind: "stale_outcome", job }));
+  }
 });
 test("a lock-busy streak alerts at the configured count under the id of its first deferred run", async () => {
   const { config, outcome } = await fixture();

@@ -342,7 +342,10 @@ export function isTopLevelCritical(relPath: string): boolean {
   if (!shouldSyncRelPath(relPath)) return false;
   if (relPath.startsWith("config/") || relPath.startsWith("secrets/") || relPath.startsWith("seal/")) return true;
   if (relPath.startsWith("runtime/")) return relPath !== "runtime/publish.queue/sequence";
-  if (relPath.startsWith("data/")) return !isAssetRelPath(relPath) && !relPath.startsWith("data/scheduler-outcomes/");
+  if (relPath.startsWith("data/")) {
+    return !isAssetRelPath(relPath) &&
+      (!relPath.startsWith("data/scheduler-outcomes/") || relPath.endsWith(".unadmitted.json"));
+  }
   if (relPath.startsWith("session-browser/Default/")) {
     const sub = relPath.slice("session-browser/Default/".length);
     // High-churn Chromium stores (Local Storage/leveldb, Session Storage, IndexedDB, Sessions*) sync on the

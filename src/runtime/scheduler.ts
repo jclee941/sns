@@ -1,8 +1,20 @@
-import { COALESCED, QUEUE_CLI } from "../config/publish-queue";
+import { KST_OFFSET_MS } from "../config/kst";
+import { COALESCED, PRIORITY_JOBS, QUEUE_CLI } from "../config/publish-queue";
 import { watchPriceRequests } from "../content/deal-price-signal";
 import { DEAL_AUTO_SLOTS } from "../content/deal-slot-policy";
-import { activePublishEntry, createDiagnosticsCollector, jobFailureKey, nextJobOutcome, observeRunOutput, readJobOutcome, saveJobOutcome, TARGET_SCOPED_FAILURE_KEY } from "./job-outcomes";
-import type { JobOutcome, JobRunOutcome, RunObservation } from "./job-outcomes";
+import {
+  activePublishEntry,
+  consumeUnadmittedTurn,
+  createDiagnosticsCollector,
+  jobFailureKey,
+  nextJobOutcome,
+  observeRunOutput,
+  readJobOutcome,
+  saveJobOutcome,
+  saveUnadmittedTurn,
+  TARGET_SCOPED_FAILURE_KEY,
+} from "./job-outcomes";
+import type { JobOutcome, JobRunOutcome, RunObservation, UnadmittedTurn } from "./job-outcomes";
 
 type Job = {
   readonly schedule: string; readonly timeout: number; readonly argv: readonly string[];
@@ -16,6 +28,8 @@ type Job = {
   readonly quotaCadence?: true;
   /** After this many consecutive exit-0 runs that only deferred or found nothing, skip ticks for `minutes` after the last. */
   readonly idleStretch?: { readonly runs: number; readonly minutes: number };
+  /** Resume a `shutdown_unadmitted` regular turn once on restart while still inside its dropped slot window. */
+  readonly resumeUnadmitted?: true;
 };
 
 type JobMeta = Omit<Job, "argv">;
@@ -49,21 +63,32 @@ const engagementSchedule = (ordinaryMinutes: string, dealMinutes: string) => ({
   dealHourSchedule: `${dealMinutes} ${DEAL_ENGAGEMENT_HOURS} * * *`,
 });
 
+const DEAL_PRE_OPEN_MINUTES = 2; // :58..:59 before each deal publish hour (protects :59 deal-collect)
+const DEAL_OPENING_CLEAR_MINUTES = 3; // :00..:02 of each deal publish hour (protects preview, price checks & publish)
+/** True during the :58..:02 KST window surrounding automatic deal collection and publication. */
+export function inDealProtectedWindow(ms: number): boolean {
+  const kst = new Date(ms + KST_OFFSET_MS);
+  const hour = kst.getUTCHours(), minute = kst.getUTCMinutes();
+  return DEAL_PUBLISH_HOURS.has(hour) && minute < DEAL_OPENING_CLEAR_MINUTES ||
+    DEAL_PUBLISH_HOURS.has((hour + 1) % 24) && minute >= 60 - DEAL_PRE_OPEN_MINUTES;
+}
+
 export const JOBS = {
-  // Rebalanced to 2 turns/hour so inbound returns stay responsive without flooding outbound reciprocity volume.
-  // Each run still spends one 600 s lock-entry budget and coalesces behind an active run.
-  // Phase admission and the job budget both start inside the publish lock.
+  // Phase-separated across each 30-minute cycle so exchange (:02/:32), followers (:05/:20/:35/:50) and
+  // invitations (:11/:41) never pile into /state/publish.queue together or collide with :00/:10/:30/:40
+  // comments full-polls. Deal hours shift exchange (:03) and followers (:06) off :00..:02; invitations (:11/:41)
+  // is already clear of :00..:02 in every hour.
   exchange: queuedJob("exchange", "src/engagement/reciprocity-cli.ts", ["run", "--execute", "--native-api", "--all-interactions", "--limit", "20"], {
-    ...engagementSchedule("1,31", "5,31"), timeout: 1200,
+    ...engagementSchedule("2,32", "3,32"), timeout: 1200, resumeUnadmitted: true,
   }),
   // Rebalanced to 2 turns/hour with a tighter per-run scan limit (10) and 45m idle stretch so outbound reciprocity
   // does not drown own-post reach and buyer-interest followers stay prioritized.
   invitations: queuedJob("invitations", "src/engagement/reciprocity-cli.ts", ["run", "--execute", "--native-api", "--invitation-first", "--discovery-only", "--limit", "10"], {
-    ...engagementSchedule("0,30", "3,30"), timeout: 900, idleStretch: { runs: 3, minutes: 45 },
+    schedule: "11,41 * * * *", timeout: 900, idleStretch: { runs: 3, minutes: 45 }, resumeUnadmitted: true,
   }),
   // Independent admission under the existing reactor grant; failed owed-return discovery cannot consume this turn.
   followers: queuedJob("followers", "src/engagement/reciprocity-cli.ts", ["run", "--execute", "--native-api", "--followers-only", "--limit", "10"], {
-    ...engagementSchedule("*/15", "4,15,30,45"), timeout: 600,
+    ...engagementSchedule("5,20,35,50", "6,20,35,50"), timeout: 600, resumeUnadmitted: true,
   }),
   // Every minute so signed reply notifications are answered soon; the CLI still polls fully only every ten minutes.
   // Comments and time-sensitive deals share priority. They wait for earlier priority tickets and the current holder.
@@ -137,7 +162,7 @@ export const JOBS = {
   }),
   // Waits for the shared publish lock, then copies the always-on browser session without logging in or touching holds.
   "web-session-refresh": queuedJob("web-session-refresh", "src/integrations/web-session-refresh-cli.ts", ["run", "--execute"], {
-    schedule: "*/10 * * * *", timeout: 420,
+    schedule: "*/10 * * * *", timeout: 420, resumeUnadmitted: true,
   }),
 } as const satisfies Readonly<Record<string, Job>>;
 
@@ -160,6 +185,9 @@ type Ports = {
   readonly initialOutcome?: JobOutcome | null;
   /** True while this job's queued child still waits for the publish lock, by the child's own live stamp. */
   readonly waiting?: () => Promise<boolean>;
+  /** Consumed handoff from a prior `shutdown_unadmitted` exit; resumed once on startup while still inside its slot. */
+  readonly pendingUnadmitted?: UnadmittedTurn | null;
+  readonly recordUnadmitted?: (turn: Omit<UnadmittedTurn, "version">) => Promise<void>;
 };
 
 /** Machine code plus a path-free, bounded message: enough to see why a receipt failed, never a secret location. */
@@ -190,17 +218,31 @@ export function dailyFireMinutes(schedule: string): readonly number[] {
   const minutes = cronValues(minute, 60);
   return [...new Set(cronValues(hour, 24).flatMap(value => minutes.map(at => value * 60 + at)))].sort((a, b) => a - b);
 }
-/** Shortest and longest wait between consecutive fires, wrapping across the KST week. */
-export function scheduleGaps(schedule: string, dealHourSchedule?: string): { readonly shortest: number; readonly longest: number } {
+/** Sorted minute-of-week values across a KST week (Sunday 00:00 = 0). */
+function weeklyFireMinutes(schedule: string, dealHourSchedule?: string): readonly number[] {
   const weekly = (cron: string) => {
     const minutes = dailyFireMinutes(cron);
     return cronValues(cron.split(" ")[4] ?? "", 7).flatMap(day => minutes.map(minute => day * 1440 + minute));
   };
   const fires = [...new Set([...weekly(schedule), ...(dealHourSchedule ? weekly(dealHourSchedule) : [])])].sort((a, b) => a - b);
-  const first = fires[0];
-  if (first === undefined) throw new SchedulerError("invalid_job");
+  if (fires.length === 0) throw new SchedulerError("invalid_job");
+  return fires;
+}
+/** Shortest and longest wait between consecutive fires, wrapping across the KST week. */
+export function scheduleGaps(schedule: string, dealHourSchedule?: string): { readonly shortest: number; readonly longest: number } {
+  const fires = weeklyFireMinutes(schedule, dealHourSchedule);
+  const first = fires[0]!;
   const gaps = fires.map((minute, index) => ((fires[index + 1] ?? first + 7 * 1440) - minute) * 60_000);
   return { shortest: Math.min(...gaps), longest: Math.max(...gaps) };
+}
+/** Earliest regular KST fire epoch strictly after `afterMs` across the job's regular and deal-hour schedules. */
+export function nextScheduledFire(schedule: string, afterMs: number, dealHourSchedule?: string): number {
+  const fires = weeklyFireMinutes(schedule, dealHourSchedule);
+  const kst = new Date(afterMs + KST_OFFSET_MS);
+  const kstSundayUtcMs = Date.UTC(kst.getUTCFullYear(), kst.getUTCMonth(), kst.getUTCDate() - kst.getUTCDay()) - KST_OFFSET_MS;
+  const afterMinute = Math.floor((afterMs - kstSundayUtcMs) / 60_000);
+  const next = fires.find(minute => minute > afterMinute);
+  return kstSundayUtcMs + (next !== undefined ? next : fires[0]! + 7 * 1440) * 60_000;
 }
 /** Three identical run-level failures pause the job for twice its interval, at least 15 minutes and at most 2 hours. */
 export const failureBackoffMs = (schedule: string): number =>
@@ -312,12 +354,12 @@ export function startScheduler(name: string, ports: Ports = defaults) {
         ...(outcome.diagnostics === undefined ? {} : { diagnostics: outcome.diagnostics }) });
   };
 
-  const tick = (slot: "regular" | "retry" | "refill") => {
+  const tick = (slot: "regular" | "retry" | "refill", slotRequestedAt?: number) => {
     if (stopping) return;
     if (active) { if (queued) log("coalesced", { reason: "already_active" }); return; }
     // A retry slot only follows a run that failed or was deferred; a success or an empty history needs no retry.
     if (slot === "retry" && (lastOutcome === null || jobFailureKey(lastOutcome) === null && lastOutcome.exitCode !== 75)) return;
-    const now = ports.now ?? Date.now, requestedAt = now(), budgetMs = job.timeout * 1000;
+    const now = ports.now ?? Date.now, requestedAt = now(), originRequestedAt = slotRequestedAt ?? requestedAt, budgetMs = job.timeout * 1000;
     const failure = lastOutcome?.repeatedFailure;
     // A key change resets the streak, so only three consecutive identical run-level failures reach this count.
     if (slot !== "refill" && !job.quotaCadence && failure && failure.key !== TARGET_SCOPED_FAILURE_KEY &&
@@ -400,6 +442,12 @@ export function startScheduler(name: string, ports: Ports = defaults) {
         }
         if (abandoned && admission === "not_entered" && error === undefined) {
           runLog("shutdown_unadmitted", facts);
+          if (slot === "regular" && job.resumeUnadmitted) {
+            await ports.recordUnadmitted?.({ job: name, requestedAt: originRequestedAt, abandonedAt: Math.max(originRequestedAt, now()) })
+              .catch(unadmittedError => {
+                runLog("unadmitted_error", { reason: "unadmitted_persistence_failed", ...describeError(unadmittedError) });
+              });
+          }
           return; // Not a run either: it never entered the lock, so it leaves no receipt and no streak change.
         }
         if (!queued && exitCode === 75 && !timedOut && error === undefined && admission === "not_entered") {
@@ -425,6 +473,26 @@ export function startScheduler(name: string, ports: Ports = defaults) {
     ...(job.retry === undefined ? [] : [ports.cron(job.retry, () => tick("retry"), { tz: "Asia/Seoul" })]),
     ...(job.refill ?? []).map(schedule => ports.cron(schedule, () => tick("refill"), { tz: "Asia/Seoul" }))];
   log("ready");
+  const pending = ports.pendingUnadmitted;
+  if (pending !== undefined && pending !== null && job.resumeUnadmitted && pending.job === name) {
+    const at = (ports.now ?? Date.now)();
+    const gap = scheduleGaps(job.schedule, job.dealHourSchedule);
+    const jitter = Math.min(5_000, Math.floor(gap.shortest / 2));
+    const expiresAt = nextScheduledFire(job.schedule, pending.requestedAt + jitter, job.dealHourSchedule);
+    if (pending.requestedAt > at) {
+      log("resume_unadmitted_skipped", { reason: "future_request", requestedAt: pending.requestedAt, abandonedAt: pending.abandonedAt });
+    } else if (lastOutcome !== null && (lastOutcome.finishedAt >= pending.requestedAt ||
+      lastOutcome.startedAt !== undefined && lastOutcome.startedAt >= pending.requestedAt)) {
+      log("resume_unadmitted_skipped", { reason: "already_covered", requestedAt: pending.requestedAt, abandonedAt: pending.abandonedAt });
+    } else if (at >= expiresAt) {
+      log("resume_unadmitted_skipped", { reason: "slot_expired", requestedAt: pending.requestedAt, abandonedAt: pending.abandonedAt, expiresAt });
+    } else if (!PRIORITY_JOBS.has(name) && inDealProtectedWindow(at)) {
+      log("resume_unadmitted_skipped", { reason: "deal_opening_window", requestedAt: pending.requestedAt, abandonedAt: pending.abandonedAt });
+    } else {
+      log("resume_unadmitted", { requestedAt: pending.requestedAt, abandonedAt: pending.abandonedAt, expiresAt });
+      tick("regular", pending.requestedAt);
+    }
+  }
 
   return {
     async confirmPrice() {
@@ -456,11 +524,21 @@ export async function runSchedulerCli() {
     process.exitCode = 1;
   } else {
     const outcomesDir = process.env["SNS_JOB_OUTCOMES_DIR"] || "/state/scheduler-outcomes";
+    let pendingUnadmitted: UnadmittedTurn | null = null;
+    if ("resumeUnadmitted" in JOBS[name as keyof typeof JOBS]) {
+      try { pendingUnadmitted = await consumeUnadmittedTurn(outcomesDir, name); }
+      catch (error) {
+        defaults.log({ event: "unadmitted_error", job: name, timestamp: new Date().toISOString(),
+          reason: "unadmitted_read_failed", ...describeError(error) });
+      }
+    }
     const scheduler = startScheduler(name, { ...defaults,
       spawn: (argv, env, entered) => defaults.spawn(argv, { ...env, SNS_JOB_OUTCOMES_DIR: outcomesDir }, entered),
       initialOutcome: await readJobOutcome(outcomesDir, name),
+      pendingUnadmitted,
       waiting: async () => await activePublishEntry(outcomesDir, name) === 0,
-      recordOutcome: outcome => saveJobOutcome(outcomesDir, outcome) });
+      recordOutcome: outcome => saveJobOutcome(outcomesDir, outcome),
+      recordUnadmitted: turn => saveUnadmittedTurn(outcomesDir, turn) });
     const priceRequests = name === "deal-confirm"
       ? watchPriceRequests(process.env.SNS_DATA_DIR || "/data", () => { void scheduler.confirmPrice(); }) : undefined;
     const shutdown = () => {
