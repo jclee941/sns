@@ -192,11 +192,12 @@ jobs:
             while (attempt === 0 || Date.now() < deadline) {
               attempt++;
               const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+              const reqTimeoutMs = Math.max(1_000, Math.min(fetchTimeoutMs, deadline - Date.now()));
               try {
                 const res = await fetch("https://" + host + "/_cf/status?lite=1", {
                   method: "GET",
                   headers: { authorization: "Bearer " + token },
-                  signal: AbortSignal.timeout(fetchTimeoutMs),
+                  signal: AbortSignal.timeout(reqTimeoutMs),
                 });
                 let parsed: unknown = null;
                 try { parsed = await res.json(); } catch { parsed = null; }
