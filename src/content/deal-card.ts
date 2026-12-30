@@ -32,6 +32,11 @@ type DealCopy = CardCopy & {
 };
 export interface DealCard { readonly copy: DealCopy; readonly images: readonly CardImage[] }
 export interface DealTextPost { readonly topic: string; readonly caption: string; readonly deal: true }
+export interface DealCaptionTail { readonly tip: string; readonly question: string }
+export interface DealCopyOptions {
+  readonly recentCaptions?: readonly string[];
+  readonly tail?: DealCaptionTail;
+}
 
 function captionName(product: Pick<DealProduct, "name">, max = 26): string {
   const name = cleanDealName(product);
@@ -107,13 +112,23 @@ export const DEAL_SINGLE_POINTERS: readonly [string, ...string[]] = [
   "고정댓글에 이 구성 그대로 가는 링크 남겨뒀어.",
   "고정댓글 링크에서 결제 전에 최종 가격 한 번 확인해 봐.",
   "이 옵션은 고정댓글 링크에서 바로 볼 수 있어.",
+  "구성 상세랑 현재가는 고정댓글 링크에 바로 연결해 뒀어.",
+  "고정댓글 링크 눌러보면 이 구성 그대로 뜰 거야.",
+  "현재 가격 변동 없는지 고정댓글 링크에서 먼저 봐 봐.",
 ];
 /** The closing question changes from post to post (2026-11-30: seven deal captions in a row ended the same way); the batch
- *  ID picks one, so a stored candidate always renders the same text. */
+ *  ID picks one, and recent captions rotate past already-used wording so consecutive posts avoid mechanical repetition. */
 export const DEAL_CLOSING_QUESTIONS: Readonly<Record<1 | 2 | 3, readonly [string, ...string[]]>> = {
   // Owner 2026-12-08: natural Threads-user tone for electronics & deep-discount hot deals. Since 2026-12-10 the post states no
   // saving, so no question presumes one.
-  1: ["이거 평소에도 쟁여두고 쓰는 사람 있어?", "비슷한 제품 중에 다들 뭐 정착해서 써?", "이 정도 조건이면 장바구니 바로 담을 만해?"],
+  1: [
+    "이거 평소에도 쟁여두고 쓰는 사람 있어?",
+    "비슷한 제품 중에 다들 뭐 정착해서 써?",
+    "이 정도 조건이면 장바구니 바로 담을 만해?",
+    "이런 품목은 한 번에 넉넉히 사두는 편이야?",
+    "요즘 쓰는 브랜드 따로 정해두고 사?",
+    "필요할 때 바로 사 아니면 딜 뜰 때 채워둬?",
+  ],
   2: ["1번이랑 2번 중에 지금 필요한 거 있어?", "둘 중에 먼저 장바구니 넣을 건 몇 번이야?", "둘 중에 더 끌리는 건 몇 번?"],
   3: ["이 중에 지금 제일 필요한 건 몇 번이야?", "셋 중에 하나만 쟁인다면 뭐 고를래?", "이 중에 눈여겨보던 거 있어?"],
 };
@@ -122,116 +137,362 @@ export const DEAL_FOOD_CLOSING_QUESTIONS: readonly [string, ...string[]] = [
   "집에 떨어지지 않게 쟁여두는 간식이나 음료 뭐 있어?",
   "이 단가면 한 박스 미리 채워둘 만해 보여?",
   "요즘 마트 장볼 때 이거 보통 얼마쯤 하더라?",
+  "한 번 사두면 며칠이나 버티는 편이야?",
+  "비슷한 맛 중에 제일 자주 손 가는 건 뭐야?",
 ];
 export const DEAL_LIVING_CLOSING_QUESTIONS: readonly [string, ...string[]] = [
   "자취하면서 제일 자주 떨어지는 생필품이 뭐야?",
   "이 브랜드 평소에도 정착해서 쓰는 사람 있어?",
   "생필품은 떨어지기 전에 미리 쟁여두는 편이야?",
   "이 조건이면 지금 미리 채워둘 만해 보여?",
+  "생필품 살 때 용량부터 봐 아니면 익숙한 브랜드부터 봐?",
+  "대용량 묶음 사두면 집에서 보관 공간 괜찮아?",
 ];
 export const DEAL_ELECTRONICS_CLOSING_QUESTIONS: readonly [string, ...string[]] = [
   "이 라인업 실제로 써본 사람 만족도 어때?",
   "비슷한 가격대에 더 추천하는 모델 있어?",
   "지금 장바구니에 담아둔 거랑 비교하면 어때?",
   "가성비 쪽으로 볼 때 이 스펙이면 괜찮아 보여?",
+  "비슷한 기기 고를 때 제일 먼저 따지는 기준이 뭐야?",
+  "지금 쓰는 모델에서 넘어갈 타이밍으로 괜찮아 보여?",
 ];
 const FOOD_CLOSING_FAMILIES: ReadonlySet<string> = new Set(["snack", "beverage", "water", "ramen_noodle", "pantry_meal"]);
-const pickByBatch = <T>(options: readonly [T, ...T[]], batchId: string, salt = 0): T =>
-  options[([...batchId].reduce((sum, char) => sum + char.codePointAt(0)!, 0) + salt) % options.length] ?? options[0];
-function closingQuestion(count: number, batchId: string, electronics = false, product?: DealProduct): string {
-  if (count === 1 && electronics) return pickByBatch(DEAL_ELECTRONICS_CLOSING_QUESTIONS, batchId);
+const recentCaptionLines = (captions?: readonly string[]): ReadonlySet<string> => {
+  const lines = new Set<string>();
+  for (const caption of captions ?? []) {
+    for (const line of caption.split(/\n+/u)) {
+      const trimmed = line.trim();
+      if (trimmed !== "") lines.add(trimmed);
+    }
+  }
+  return lines;
+};
+function batchSeed(batchId: string): number {
+  const dated = /(\d{4})-(\d{2})-(\d{2})-(\d+)$/u.exec(batchId);
+  if (dated !== null) {
+    const [, year, month, day, seq] = dated;
+    // Consecutive dates and slot numbers advance monotonically without commutative digit-sum collisions (e.g. "01" vs "10").
+    return Number(year) * 372 + Number(month) * 31 + Number(day) + Number(seq) - 1;
+  }
+  let hash = 0;
+  for (const char of batchId) hash = (hash * 31 + char.codePointAt(0)!) >>> 0;
+  return hash;
+}
+const pickByBatch = (
+  options: readonly [string, ...string[]],
+  batchId: string,
+  salt = 0,
+  recentLines?: ReadonlySet<string>,
+): string => {
+  const start = (batchSeed(batchId) + salt) % options.length;
+  if (recentLines && recentLines.size > 0) {
+    for (let step = 0; step < options.length; step++) {
+      const candidate = options[(start + step) % options.length]!;
+      if (!recentLines.has(candidate)) return candidate;
+    }
+  }
+  return options[start] ?? options[0];
+};
+function closingQuestion(
+  count: number,
+  batchId: string,
+  electronics = false,
+  product?: DealProduct,
+  recentLines?: ReadonlySet<string>,
+): string {
+  if (count === 1 && electronics) return pickByBatch(DEAL_ELECTRONICS_CLOSING_QUESTIONS, batchId, 0, recentLines);
   if (count === 1 && product !== undefined) {
     const family = dealProductFamily(product);
     if (isFoodDealProduct(product) || (family !== null && FOOD_CLOSING_FAMILIES.has(family)))
-      return pickByBatch(DEAL_FOOD_CLOSING_QUESTIONS, batchId);
-    if (dealTopicTag([product]) === "자취템") return pickByBatch(DEAL_LIVING_CLOSING_QUESTIONS, batchId);
+      return pickByBatch(DEAL_FOOD_CLOSING_QUESTIONS, batchId, 0, recentLines);
+    if (dealTopicTag([product]) === "자취템") return pickByBatch(DEAL_LIVING_CLOSING_QUESTIONS, batchId, 0, recentLines);
   }
   const options = DEAL_CLOSING_QUESTIONS[count === 1 ? 1 : count === 2 ? 2 : 3];
-  return pickByBatch(options, batchId);
+  return pickByBatch(options, batchId, 0, recentLines);
 }
 
 /** One shopping consideration, grounded in the verified pack, delivery or product use. No invented comparisons or ownership. */
-function buyingReason(product: DealProduct, offer: ReturnType<typeof dealDisplayOffer>): string {
+function buyingReason(
+  product: DealProduct,
+  offer: ReturnType<typeof dealDisplayOffer>,
+  batchId: string,
+  recentLines?: ReadonlySet<string>,
+): string {
+  // Salt 1 aligns index 0 with historical fixture batchId "deal-2026-11-15-1" (sum=977) while rotating across consecutive days.
+  const pick = (options: readonly [string, ...string[]]) => pickByBatch(options, batchId, 1, recentLines);
   const family = dealProductFamily(product);
   const pieces = offer?.pieces;
   if (pieces && pieces.count >= 12 && ["개", "캔", "병", "봉", "팩", "롤", "포", "구"].includes(pieces.unit) &&
     ["water", "beverage", "snack", "ramen_noodle", "tissue"].includes(family ?? "")) {
     const share = [4, 3, 2].find(n => pieces.count % n === 0);
-    if (share) return `${share}명이 나누면 한 사람당 ${pieces.count / share}${pieces.unit}씩이야.`;
+    if (share) {
+      const each = pieces.count / share;
+      return pick([
+        `${share}명이 나누면 한 사람당 ${each}${pieces.unit}씩이야.`,
+        `${pieces.count}${pieces.unit} 묶음이라 ${share}명이서 ${each}${pieces.unit}씩 나눠 갖기 딱 맞아.`,
+        `혼자 쓰기 많으면 ${share}명이 ${each}${pieces.unit}씩 소분해서 채워두기 편해.`,
+      ]);
+    }
   }
   switch (family) {
     case "tissue":
-      return pieces ? `${pieces.count}${pieces.unit} 대용량이라 쟁여두면 한동안 신경 안 써도 돼.`
-        : "휴지나 물티슈는 떨어질 때쯤 급하게 사면 아까워서 매수랑 두께 구성부터 보게 돼.";
+      return pieces ? pick([
+        `${pieces.count}${pieces.unit} 대용량이라 쟁여두면 한동안 신경 안 써도 돼.`,
+        `${pieces.count}${pieces.unit} 묶음이라 자주 떨어지는 집이면 한 번에 채워두기 편해.`,
+        `${pieces.count}${pieces.unit} 구성이라 보관 자리만 맞으면 장볼 때마다 안 챙겨도 돼.`,
+      ]) : pick([
+        "휴지나 물티슈는 떨어질 때쯤 급하게 사면 아까워서 매수랑 두께 구성부터 보게 돼.",
+        "매일 꺼내 쓰는 소모품이라 겹수랑 매수 옵션이 평소 쓰던 거랑 맞는지 먼저 봐.",
+        "생필품은 두께랑 매수 차이가 체감돼서 상세 규격부터 확인하고 고르면 실패가 적어.",
+      ]);
     case "detergent":
-      return offer ? `${offer.pack} 기준이라 자주 쓰는 세제면 평소 사던 한 통 값이랑 비교해 보기 좋아.`
-        : "자주 쓰는 세제는 용량이랑 리필 여부에 따라 체감가가 달라서 구성부터 챙겨보게 돼.";
-    case "battery": return "리모컨이나 무선 마우스용으로 쟁여두기 좋은 소모품이라 규격 맞으면 챙겨두기 좋아.";
-    case "kitchen_supply": return "매일 꺼내 쓰는 주방 소모품이라 평소 쓰던 사이즈랑 매수 맞는지 보고 고르면 딱이야.";
+      return offer ? pick([
+        `${offer.pack} 기준이라 자주 쓰는 세제면 평소 사던 한 통 값이랑 비교해 보기 좋아.`,
+        `${offer.pack} 기준이라 리필 주기 짧은 집이면 용량 구성부터 맞춰보기 편해.`,
+        `${offer.pack} 기준이라 드럼이랑 일반 겸용 여부랑 향 옵션만 확인하면 바로 쓰기 좋아.`,
+      ]) : pick([
+        "자주 쓰는 세제는 용량이랑 리필 여부에 따라 체감가가 달라서 구성부터 챙겨보게 돼.",
+        "세제는 일반용이랑 드럼용이 나뉘는 경우가 많아서 향이랑 용량 옵션부터 확인해 봐.",
+        "매일 쓰는 세탁 소모품이라 본품인지 리필인지 구성부터 먼저 맞춰보면 편해.",
+      ]);
+    case "battery": return pick([
+      "리모컨이나 무선 마우스용으로 쟁여두기 좋은 소모품이라 규격 맞으면 챙겨두기 좋아.",
+      "집에 건전지 떨어지면 은근 귀찮아서 AA랑 AAA 규격만 맞으면 미리 채워두기 편해.",
+      "생활 가전마다 은근 자주 쓰이는 소모품이라 수량이랑 사이즈부터 확인해 두면 좋아.",
+    ]);
+    case "kitchen_supply": return pick([
+      "매일 꺼내 쓰는 주방 소모품이라 평소 쓰던 사이즈랑 매수 맞는지 보고 고르면 딱이야.",
+      "주방 소모품은 크기랑 매수가 딱 맞아야 편해서 규격 옵션부터 먼저 확인해 봐.",
+      "금방 줄어드는 주방 품목이라 평소 쓰는 사이즈랑 구성이 같은지부터 보면 실패가 적어.",
+    ]);
     case "body_hair":
-      return offer ? `매일 쓰는 용품이라 ${offer.pack} 구성이면 한동안 넉넉하게 쓸 수 있어.`
-        : "매일 쓰는 용품은 용량 대비 체감가가 중요해서 향이랑 용량 구성부터 체크하게 돼.";
+      return offer ? pick([
+        `매일 쓰는 용품이라 ${offer.pack} 구성이면 한동안 넉넉하게 쓸 수 있어.`,
+        `${offer.pack} 구성이라 욕실에 미리 채워두고 쓰기 편한 용량이야.`,
+        `자주 비는 욕실 품목이라 ${offer.pack} 구성에 향 옵션만 맞으면 바로 챙기기 좋아.`,
+      ]) : pick([
+        "매일 쓰는 용품은 용량 대비 체감가가 중요해서 향이랑 용량 구성부터 체크하게 돼.",
+        "욕실 소모품은 본품이랑 리필 구성 차이가 커서 용량이랑 향 옵션부터 맞춰봐.",
+        "피부나 두피에 매일 닿는 품목이라 타입이랑 용량 구성부터 확인해 두면 편해.",
+      ]);
     case "oral_care":
-      return offer ? `${offer.pack} 묶음이라 집이랑 회사에 나눠 두고 쓰기 딱 좋아.`
-        : "집이랑 회사에 따로 두고 쓰기 좋은 품목이라 수량이랑 옵션을 미리 맞춰두면 편해.";
+      return offer ? pick([
+        `${offer.pack} 묶음이라 집이랑 회사에 나눠 두고 쓰기 딱 좋아.`,
+        `${offer.pack} 구성이라 가족이나 자취방 비상용으로 나눠 챙겨두기 편해.`,
+        `매일 쓰는 구강 용품이라 ${offer.pack} 묶음이면 한동안 다시 안 사도 돼.`,
+      ]) : pick([
+        "집이랑 회사에 따로 두고 쓰기 좋은 품목이라 수량이랑 옵션을 미리 맞춰두면 편해.",
+        "매일 쓰는 소모품이라 수량 구성이랑 타입 옵션부터 먼저 확인해 보면 좋아.",
+        "떨어지기 전에 챙겨두면 편한 품목이라 구성이랑 개수를 먼저 살펴봐.",
+      ]);
     case "water":
-      return offer ? `무겁게 마트에서 안 들고 와도 되는 ${offer.pack} 구성이라 평소 한 병 값이랑 비교해 보기 좋아.`
-        : "옵션마다 용량이랑 개수가 다르니까 평소 마시던 규격이랑 맞는지부터 확인해 봐.";
+      return offer ? pick([
+        `무겁게 마트에서 안 들고 와도 되는 ${offer.pack} 구성이라 평소 한 병 값이랑 비교해 보기 좋아.`,
+        `${offer.pack} 묶음이라 집 앞까지 받아두면 한동안 물 사러 나갈 일이 줄어.`,
+        `${offer.pack} 구성이라 보관 자리만 괜찮으면 평소 마시는 용량 기준으로 비교해 보기 좋아.`,
+      ]) : pick([
+        "옵션마다 용량이랑 개수가 다르니까 평소 마시던 규격이랑 맞는지부터 확인해 봐.",
+        "생수는 병당 용량이랑 묶음 수량 차이가 커서 옵션 표기부터 먼저 보는 게 좋아.",
+        "무겁게 들고 오기 번거로운 품목이라 병 용량이랑 수량 구성부터 확인해 봐.",
+      ]);
     case "beverage":
-      return offer ? `냉장고에 채워두기 좋은 ${offer.pack} 구성이라 평소 편의점이나 마트 값이랑 비교해 보기 좋아.`
-        : "옵션마다 용량이랑 개수가 다르니까 평소 마시던 구성이랑 맞는지부터 확인해 봐.";
+      return offer ? pick([
+        `냉장고에 채워두기 좋은 ${offer.pack} 구성이라 평소 편의점이나 마트 값이랑 비교해 보기 좋아.`,
+        `${offer.pack} 묶음이라 집이나 사무실에 두고 꺼내 마시기 편한 구성이야.`,
+        `음료는 낱개랑 묶음 체감 차이가 커서 ${offer.pack} 구성으로 한 번 따져보기 좋아.`,
+      ]) : pick([
+        "옵션마다 용량이랑 개수가 다르니까 평소 마시던 구성이랑 맞는지부터 확인해 봐.",
+        "음료는 캔이랑 페트 용량 차이가 꽤 나서 상세 옵션의 수량부터 먼저 확인해 봐.",
+        "자주 마시는 음료라도 맛이랑 용량 옵션이 갈리니까 상세 표기부터 체크해 봐.",
+      ]);
     case "ramen_noodle":
-      return offer ? `야식이나 주말 한 끼로 딱인 ${offer.pack} 묶음이라 평소 마트 봉지 값이랑 비교해 보기 좋아.`
-        : "야식이나 주말 한 끼용으로 쟁여두기 좋으니까 묶음 수량이랑 맛 구성부터 확인해 봐.";
+      return offer ? pick([
+        `야식이나 주말 한 끼로 딱인 ${offer.pack} 묶음이라 평소 마트 봉지 값이랑 비교해 보기 좋아.`,
+        `${offer.pack} 구성이라 비상식량처럼 찬장에 채워두면 든든한 묶음이야.`,
+        `자주 찾는 면류라 ${offer.pack} 기준이면 평소 장볼 때 사던 가격대랑 바로 비교돼.`,
+      ]) : pick([
+        "야식이나 주말 한 끼용으로 쟁여두기 좋으니까 묶음 수량이랑 맛 구성부터 확인해 봐.",
+        "면류는 봉지랑 컵 구성 차이가 커서 수량이랑 유통기한 안내부터 챙겨보면 좋아.",
+        "찬장에 채워두기 좋은 품목이라 개수랑 맛 옵션이 맞는지부터 먼저 확인해 봐.",
+      ]);
     case "snack":
-      return offer ? `${offer.pack} 구성이라 간식으로 쟁여두기 좋고 맛 옵션이랑 유통기한 안내도 챙겨보기 좋아.`
-        : "간식으로 쟁여두기 전에 들어 있는 개수랑 맛 옵션부터 확인해 보면 실패가 적어.";
+      return offer ? pick([
+        `${offer.pack} 구성이라 간식으로 쟁여두기 좋고 맛 옵션이랑 유통기한 안내도 챙겨보기 좋아.`,
+        `${offer.pack} 묶음이라 회사 서랍이나 집에 두고 하나씩 꺼내 먹기 편한 구성이야.`,
+        `${offer.pack} 구성이라 평소 편의점 낱개 값이랑 비교해 보고 고르기 좋아.`,
+      ]) : pick([
+        "간식으로 쟁여두기 전에 들어 있는 개수랑 맛 옵션부터 확인해 보면 실패가 적어.",
+        "간식 묶음은 개별 포장 여부랑 중량 차이가 커서 상세 구성부터 챙겨보면 좋아.",
+        "맛 옵션이랑 수량에 따라 체감이 달라지니까 상세 구성부터 한 번 살펴봐.",
+      ]);
     case "pantry_meal":
-      return offer ? `${offer.pack} 구성이라 자취 반찬이나 한 끼로 쟁여두기 좋고 보관 방법만 맞으면 딱이야.`
-        : "집밥이나 자취 반찬으로 챙겨두기 좋으니까 용량이랑 보관 방법부터 확인해 봐.";
-    case "tableware": return "식기 한 번에 맞추거나 바꿔둘 타이밍이면 구성품 개수랑 사이즈부터 맞춰보기 좋아.";
-    case "cookware": return "인덕션이랑 가스레인지 호환 여부부터 코팅 스펙까지 먼저 맞춰보면 오래 쓰기 좋아.";
-    case "mouse": return "손에 맞는 무게랑 버튼 배열이 중요해서 실물 스펙이랑 실사용 후기부터 챙겨보게 돼.";
-    case "printer": return "본체 값만큼 잉크나 토너 유지비도 중요해서 호환 소모품 가격까지 같이 따져보면 좋아.";
-    case "heating": return "놓을 자리 크기랑 소비전력만 맞으면 바로 꺼내 쓰기 좋아서 상세 치수부터 보게 돼.";
-    case "vacuum": return "무게랑 흡입력에 배터리 사용 시간까지 스펙 균형만 맞으면 매일 손이 자주 가.";
-    case "camera": return "화각이랑 저장 방식이 용도에 맞는지 상세 스펙부터 먼저 따져보면 선택이 쉬워져.";
-    case "monitor": return "책상 깊이에 맞는 화면 크기랑 주사율 스펙이 중요해서 상세 스펙표부터 챙겨보게 돼.";
-    case "keyboard": return "축 종류랑 키 배열이 취향에 맞는지 타건 후기랑 옵션을 먼저 비교해 보면 좋아.";
-    case "audio": return "출퇴근용으로 무게랑 노이즈캔슬링 스펙이 맞는지 실사용 후기랑 같이 따져보면 좋아.";
-    case "charger": case "storage": return "쓰는 기기 출력이나 단자 규격이랑 맞는지 호환 표부터 확인해 두면 안전해.";
-    case "bedding": case "storage_box": return "침대나 수납 자리 치수만 맞으면 바로 쓰기 좋아서 사이즈 옵션을 먼저 맞춰보게 돼.";
+      return offer ? pick([
+        `${offer.pack} 구성이라 자취 반찬이나 한 끼로 쟁여두기 좋고 보관 방법만 맞으면 딱이야.`,
+        `요리 귀찮은 날 꺼내 먹기 좋은 ${offer.pack} 구성이라 냉장·냉동 자리부터 보면 편해.`,
+        `${offer.pack} 묶음이라 평일 저녁 대비용으로 챙겨두기 좋고 보관 조건만 확인하면 돼.`,
+      ]) : pick([
+        "집밥이나 자취 반찬으로 챙겨두기 좋으니까 용량이랑 보관 방법부터 확인해 봐.",
+        "간편식은 냉장인지 상온인지 보관 방식이 중요해서 용량이랑 같이 먼저 체크해 봐.",
+        "한 끼 대용으로 자주 찾는 품목이라 팩 수량이랑 보관 안내부터 확인하면 편해.",
+      ]);
+    case "tableware": return pick([
+      "식기 한 번에 맞추거나 바꿔둘 타이밍이면 구성품 개수랑 사이즈부터 맞춰보기 좋아.",
+      "매일 쓰는 그릇이라 식기세척기나 전자레인지 사용 가능 여부부터 확인하면 편해.",
+      "세트 구성이랑 사이즈가 쓰임에 맞는지 상세 치수부터 먼저 따져보면 실패가 적어.",
+    ]);
+    case "cookware": return pick([
+      "인덕션이랑 가스레인지 호환 여부부터 코팅 스펙까지 먼저 맞춰보면 오래 쓰기 좋아.",
+      "주방 기구는 열원 호환이랑 손잡이·크기 규격이 중요해서 상세 스펙부터 확인해 봐.",
+      "매일 불 위에 올리는 품목이라 인덕션 지원 여부랑 무게감 후기부터 챙겨보면 좋아.",
+    ]);
+    case "mouse": return pick([
+      "손에 맞는 무게랑 버튼 배열이 중요해서 실물 스펙이랑 실사용 후기부터 챙겨보게 돼.",
+      "매일 쥐는 기기라 그립감이랑 연결 방식이 작업 환경에 맞는지부터 확인해 봐.",
+      "무선 연결 방식이랑 클릭감 취향이 갈려서 상세 스펙이랑 후기부터 같이 보면 좋아.",
+    ]);
+    case "printer": return pick([
+      "본체 값만큼 잉크나 토너 유지비도 중요해서 호환 소모품 가격까지 같이 따져보면 좋아.",
+      "프린터는 설치 공간이랑 무선 인쇄 지원 여부가 중요해서 스펙표부터 먼저 확인해 봐.",
+      "출력 방식이랑 소모품 교체 비용까지 같이 챙겨보면 오래 쓸 때 부담이 적어.",
+    ]);
+    case "heating": return pick([
+      "놓을 자리 크기랑 소비전력만 맞으면 바로 꺼내 쓰기 좋아서 상세 치수부터 보게 돼.",
+      "계절 가전은 소비전력이랑 소음 체감이 중요해서 스펙표랑 실사용 후기부터 확인해 봐.",
+      "안전 기능이나 타이머 유무가 은근 편해서 상세 옵션부터 먼저 따져보면 좋아.",
+    ]);
+    case "vacuum": return pick([
+      "무게랑 흡입력에 배터리 사용 시간까지 스펙 균형만 맞으면 매일 손이 자주 가.",
+      "청소기는 손목 부담이랑 먼지통 비우는 방식이 중요해서 구성품이랑 무게부터 확인해 봐.",
+      "거치대 포함 여부랑 필터 교체 방식까지 같이 살펴보면 관리할 때 훨씬 편해.",
+    ]);
+    case "camera": return pick([
+      "화각이랑 저장 방식이 용도에 맞는지 상세 스펙부터 먼저 따져보면 선택이 쉬워져.",
+      "설치 위치에 맞는 전원 방식이랑 앱 연동 지원을 먼저 확인해 두면 깔끔해.",
+      "화질 스펙이랑 저장 매체 호환 여부를 상세표에서 먼저 맞춰보면 실패가 적어.",
+    ]);
+    case "monitor": return pick([
+      "책상 깊이에 맞는 화면 크기랑 주사율 스펙이 중요해서 상세 스펙표부터 챙겨보게 돼.",
+      "모니터는 패널 종류랑 포트 구성이 작업 환경에 맞는지부터 확인하면 선택이 빨라져.",
+      "스탠드 조절 범위랑 베사홀 지원 여부까지 같이 체크해 두면 책상 세팅이 편해.",
+    ]);
+    case "keyboard": return pick([
+      "축 종류랑 키 배열이 취향에 맞는지 타건 후기랑 옵션을 먼저 비교해 보면 좋아.",
+      "키보드는 배열이랑 연결 방식에 따라 손에 익는 느낌이 달라서 스펙부터 체크해 봐.",
+      "사무실이랑 집 용도에 따라 소음 체감이 달라서 스위치 옵션부터 확인해 두면 편해.",
+    ]);
+    case "audio": return pick([
+      "출퇴근용으로 무게랑 노이즈캔슬링 스펙이 맞는지 실사용 후기랑 같이 따져보면 좋아.",
+      "이어폰이나 헤드폰은 착용감이랑 멀티포인트 지원 여부가 중요해서 스펙부터 확인해 봐.",
+      "통화 품질이랑 배터리 스펙은 용도마다 중요도가 달라서 상세 스펙표부터 맞춰봐.",
+    ]);
+    case "charger": case "storage": return pick([
+      "쓰는 기기 출력이나 단자 규격이랑 맞는지 호환 표부터 확인해 두면 안전해.",
+      "포트 구성이랑 최대 출력 스펙이 쓰는 기기랑 맞는지 상세표부터 체크해 봐.",
+      "규격이랑 속도 등급이 기기마다 달라서 호환 안내를 먼저 맞춰보면 헛걸음이 없어.",
+    ]);
+    case "bedding": case "storage_box": return pick([
+      "침대나 수납 자리 치수만 맞으면 바로 쓰기 좋아서 사이즈 옵션을 먼저 맞춰보게 돼.",
+      "집에 놓을 공간 폭이랑 길이를 먼저 재보고 사이즈 옵션 맞추면 실패가 적어.",
+      "소재랑 세탁·관리 방법까지 같이 확인해 두면 계절 바뀔 때도 편하게 쓸 수 있어.",
+    ]);
   }
   if (isElectronicsDealProduct(product)) {
-    return "같은 라인업도 세부 모델마다 스펙 차이가 꽤 커서 모델명 끝자리랑 실사용 후기까지 꼭 확인해 봐.";
+    return pick([
+      "같은 라인업도 세부 모델마다 스펙 차이가 꽤 커서 모델명 끝자리랑 실사용 후기까지 꼭 확인해 봐.",
+      "전자기기는 옵션마다 용량이나 구성품이 달라지니까 모델명 끝자리랑 스펙표부터 체크해 봐.",
+      "국내 정식 AS 여부랑 상세 스펙이 쓰는 환경에 맞는지 먼저 확인해 두면 안심돼.",
+    ]);
   }
   if (pieces) {
-    if (product.isRocket === true) return `${offer.pack} 묶음에 로켓배송까지 붙은 구성이라 자주 쓰는 품목이면 타이밍 맞추기 좋아.`;
-    if (product.isFreeShipping === true) return `${offer.pack} 묶음에 무료배송 조건이라 평소 사던 단가랑 바로 비교해 보기 좋아.`;
-    return `${offer.pack} 묶음 기준이라 평소 사던 단가랑 바로 비교해 보기 좋아.`;
+    if (product.isRocket === true) return pick([
+      `${offer.pack} 묶음에 로켓배송까지 붙은 구성이라 자주 쓰는 품목이면 타이밍 맞추기 좋아.`,
+      `로켓배송으로 받아볼 수 있는 ${offer.pack} 묶음이라 평소 쓰던 품목이면 비교해 보기 편해.`,
+      `${offer.pack} 구성에 로켓배송 조건이라 급하게 채워야 할 때도 챙겨두기 좋아.`,
+    ]);
+    if (product.isFreeShipping === true) return pick([
+      `${offer.pack} 묶음에 무료배송 조건이라 평소 사던 단가랑 바로 비교해 보기 좋아.`,
+      `무료배송 붙은 ${offer.pack} 구성이라 수량만 맞으면 부담 없이 따져보기 좋아.`,
+      `${offer.pack} 묶음에 무료배송이라 평소 사던 가격대랑 구성 비교해 보기 편해.`,
+    ]);
+    return pick([
+      `${offer.pack} 묶음 기준이라 평소 사던 단가랑 바로 비교해 보기 좋아.`,
+      `${offer.pack} 구성이라 수량만 맞으면 한 번에 채워두기 편한 조건이야.`,
+      `${offer.pack} 묶음 기준이라 상세 옵션이랑 평소 구매가랑 비교해 보기 좋아.`,
+    ]);
   }
-  if (offer) return `${offer.pack} 용량 기준이라 평소 장볼 때 사던 가격대랑 바로 비교해 보기 좋아.`;
+  if (offer) return pick([
+    `${offer.pack} 용량 기준이라 평소 장볼 때 사던 가격대랑 바로 비교해 보기 좋아.`,
+    `${offer.pack} 구성이라 보관 자리랑 소비 속도만 맞으면 챙겨두기 편해.`,
+    `${offer.pack} 용량 기준이라 상세 구성이랑 평소 사던 단가를 같이 비교해 봐.`,
+  ]);
   if (isFoodDealProduct(product)) {
-    if (product.isRocket === true) return "로켓배송으로 바로 받아볼 수 있어서 장보기 귀찮을 때 챙겨두기 좋아.";
-    return "간편하게 쟁여두기 좋은 식품이라 용량이랑 상세 구성부터 확인해 보면 딱이야.";
+    if (product.isRocket === true) return pick([
+      "로켓배송으로 바로 받아볼 수 있어서 장보기 귀찮을 때 챙겨두기 좋아.",
+      "로켓배송 조건이라 냉장고 비었을 때 맞춰두기 편하고 용량 옵션부터 보면 돼.",
+      "로켓배송 식품이라 보관 방법이랑 용량 구성만 맞으면 바로 챙겨두기 좋아.",
+    ]);
+    return pick([
+      "간편하게 쟁여두기 좋은 식품이라 용량이랑 상세 구성부터 확인해 보면 딱이야.",
+      "식품은 중량이랑 보관 조건이 중요해서 상세 구성부터 먼저 살펴보면 실패가 적어.",
+      "집에서 두고 먹기 좋은 품목이라 용량이랑 유통기한 안내부터 챙겨보면 편해.",
+    ]);
   }
   if (dealTopicTag([product]) === "자취템") {
-    if (product.isRocket === true) return "자취방에서 자주 쓰는 생활템에 로켓배송 조건이라 필요하던 타이밍이면 챙겨두기 좋아.";
-    return "자취방에서 자주 쓰게 되는 생활템이라 상세 옵션이랑 후기부터 확인해 보면 좋아.";
+    if (product.isRocket === true) return pick([
+      "자취방에서 자주 쓰는 생활템에 로켓배송 조건이라 필요하던 타이밍이면 챙겨두기 좋아.",
+      "로켓배송 붙은 생활용품이라 자취방에서 떨어졌을 때 바로 채워두기 편해.",
+      "자취 생활에서 자주 손 가는 품목에 로켓배송이라 규격 옵션부터 맞춰보면 좋아.",
+    ]);
+    return pick([
+      "자취방에서 자주 쓰게 되는 생활템이라 상세 옵션이랑 후기부터 확인해 보면 좋아.",
+      "생활용품은 크기랑 구성 차이가 체감돼서 상세 스펙이랑 후기부터 살펴보면 편해.",
+      "집에서 매일 쓰게 되는 품목이라 사이즈랑 옵션 구성부터 먼저 맞춰봐.",
+    ]);
   }
   if (product.isRocket === true && product.isFreeShipping === true) {
-    return "로켓배송에 무료배송 조건까지 붙어서 필요하던 품목이면 옵션이랑 후기 챙겨보기 좋아.";
+    return pick([
+      "로켓배송에 무료배송 조건까지 붙어서 필요하던 품목이면 옵션이랑 후기 챙겨보기 좋아.",
+      "로켓배송에 무료배송 조합이라 고민하던 품목이면 상세 옵션부터 살펴보기 편해.",
+      "로켓배송에 무료배송으로 받아볼 수 있어서 구성이랑 실사용 후기만 맞으면 딱이야.",
+    ]);
   }
   if (product.isRocket === true) {
-    return "로켓배송으로 바로 받아볼 수 있는 품목이라 고민하던 거면 옵션이랑 후기 챙겨보기 좋아.";
+    return pick([
+      "로켓배송으로 바로 받아볼 수 있는 품목이라 고민하던 거면 옵션이랑 후기 챙겨보기 좋아.",
+      "로켓배송 조건이라 급하게 필요하던 품목이면 상세 구성부터 먼저 확인해 봐.",
+      "로켓배송으로 빠르게 받을 수 있어서 평소 눈여겨보던 거면 옵션부터 체크해 봐.",
+    ]);
   }
   if (product.isFreeShipping === true) {
-    return "무료배송 조건이라 부담 없이 보기 좋고 상세 옵션이랑 실사용 후기만 맞으면 딱이야.";
+    return pick([
+      "무료배송 조건이라 부담 없이 보기 좋고 상세 옵션이랑 실사용 후기만 맞으면 딱이야.",
+      "무료배송이라 단품으로 챙겨도 부담 적고 상세 구성만 맞는지 확인해 보면 돼.",
+      "무료배송 붙은 구성이라 필요하던 품목이면 옵션이랑 후기부터 살펴보기 좋아.",
+    ]);
   }
-  return "인기 옵션은 금방 빠지는 편이라 필요하던 품목이면 상세 구성이랑 후기부터 챙겨보면 좋아.";
+  return pick([
+    "인기 옵션은 금방 빠지는 편이라 필요하던 품목이면 상세 구성이랑 후기부터 챙겨보면 좋아.",
+    "옵션마다 구성 차이가 있을 수 있어서 상세 표기랑 실사용 후기부터 확인해 보면 편해.",
+    "평소 필요하던 품목이면 규격이랑 상세 옵션을 먼저 맞춰보고 결정하면 실패가 적어.",
+  ]);
 }
 
-export function dealCopy(products: readonly DealProduct[], batchId: string, candidateAt?: number): DealCopy {
+function usableCustomTail(tail: DealCaptionTail | undefined): DealCaptionTail | undefined {
+  if (tail === undefined) return undefined;
+  const tip = tail.tip.trim(), question = tail.question.trim();
+  if (!tip || !question || !question.endsWith("?") ||
+    [tip, question].some(line => /[\r\n,，]|https?:\/\/|www\.|link\.coupang\.com|coupa\.ng|coupang\.com|고정\s*댓글/iu.test(line))) {
+    return undefined;
+  }
+  return { tip, question };
+}
+
+export function dealCopy(
+  products: readonly DealProduct[],
+  batchId: string,
+  candidateAt?: number,
+  options?: DealCopyOptions,
+): DealCopy {
   const count = products.length;
   if (count < 1 || count > DEAL_MAX_PRODUCTS || !products.every(dealProductValid) ||
     products.some(product => /최저가/u.test(product.name)) ||
@@ -279,10 +540,12 @@ export function dealCopy(products: readonly DealProduct[], batchId: string, cand
     }
     return `${DEAL_CAPTION_LABEL} · ${captionName(best, 24)} ${best.salePrice}원${extra} 떴어.`;
   })();
+  const recentLines = recentCaptionLines(options?.recentCaptions);
+  const customTail = single ? usableCustomTail(options?.tail) : undefined;
   // Owner 2026-11-29: keep main body free of affiliate URLs (pinned-reply-only) to avoid feed reach suppression.
   // 은지 tells a friend in plain 반말 that it dropped cheap; no usage claims and no commas, so caption amounts carry no digit grouping.
   const pointer = count === 1
-    ? pickByBatch(DEAL_SINGLE_POINTERS, batchId, 1)
+    ? pickByBatch(DEAL_SINGLE_POINTERS, batchId, 1, recentLines)
     : "고정댓글 1번 링크에서 지금 가격을 확인해 봐.";
   const opening = [
     // Owner 2026-11-26 ("고지 문구: '광고' 짧게+가격 첫줄"): the short label opens the first line and the price hook follows on it.
@@ -292,8 +555,8 @@ export function dealCopy(products: readonly DealProduct[], batchId: string, cand
     pointer,
     "",
   ];
-  const question = closingQuestion(count, batchId, electronics, best);
-  const singleBody = single ? [buyingReason(best, display)] : [];
+  const question = customTail?.question ?? closingQuestion(count, batchId, electronics, best, recentLines);
+  const singleBody = single ? [customTail?.tip ?? buyingReason(best, display, batchId, recentLines)] : [];
   const detailed = count === 1
     ? [...opening, ...(singleBody.length > 0 ? [...singleBody, ""] : []), question]
     : [...opening, ...products.flatMap((product, index) => [...productLines(product, index), ""]),
@@ -331,7 +594,11 @@ export function dealCopy(products: readonly DealProduct[], batchId: string, cand
 }
 
 /** Text-only single-product deal post for the 14-day format trial: same verified facts, disclosure and pinned-link split, zero images. */
-export function dealTextCopy(products: readonly DealProduct[], batchId: string): DealTextPost {
+export function dealTextCopy(
+  products: readonly DealProduct[],
+  batchId: string,
+  options?: DealCopyOptions,
+): DealTextPost {
   if (products.length !== 1 || !products.every(dealProductValid) ||
     products.some(product => /최저가/u.test(product.name)) ||
     products.map((product, index) => `${index + 1}. ${product.name}\n${product.affiliateUrl}`).join("\n").length > 500)
@@ -340,18 +607,20 @@ export function dealTextCopy(products: readonly DealProduct[], batchId: string):
   const electronics = isElectronicsDealProduct(best);
   const display = dealDisplayOffer(best);
   const delivery = dealDeliveryLabel(best);
+  const recentLines = recentCaptionLines(options?.recentCaptions);
+  const customTail = usableCustomTail(options?.tail);
   const firstLine = display
     ? `${DEAL_CAPTION_LABEL} · ${captionName({ ...best, name: display.name }, 26)} ${display.unitPrice} · ${display.pack} 총 ${best.salePrice}원`
     : `${DEAL_CAPTION_LABEL} · ${captionName(best, 26)} ${best.salePrice}원${delivery === undefined ? "" : ` (${delivery})`} 떴어.`;
   const deliveryLine = display && delivery !== undefined ? [`${delivery} 기준이야.`] : [];
-  const pointer = pickByBatch(DEAL_SINGLE_POINTERS, batchId, 1);
-  const tip = buyingReason(best, display);
-  const question = closingQuestion(1, batchId, electronics, best);
+  const pointer = pickByBatch(DEAL_SINGLE_POINTERS, batchId, 1, recentLines);
+  const tip = customTail?.tip ?? buyingReason(best, display, batchId, recentLines);
+  const question = customTail?.question ?? closingQuestion(1, batchId, electronics, best, recentLines);
   const detailed = [firstLine, pointer, "", ...deliveryLine, tip, "", question];
   const compact = [firstLine, pointer, "", question];
   const caption = (originalPostLength(detailed.join("\n")) <= 500 ? detailed : compact).join("\n");
   if (originalPostLength(caption) > 500 || !captionDisclosureFirst(caption) ||
-    caption.includes(",") || caption.includes("link.coupang.com"))
+    /[,，]|https?:\/\/|www\.|link\.coupang\.com|coupa\.ng|coupang\.com/iu.test(caption))
     throw new DealError("invalid_deal_products");
   return { topic: batchId, caption, deal: true };
 }
@@ -772,8 +1041,9 @@ async function productPhoto(product: DealProduct): Promise<Uint8Array> {
 }
 export async function generateDealCard(products: readonly DealProduct[], batchId: string, now: number,
   fontPath: string, serifFontPath?: string, accountHandle?: string,
-  ports: DealCardPorts = { photo: productPhoto, render: renderDealCards }): Promise<DealCard> {
-  const copy = dealCopy(products, batchId, now);
+  ports: DealCardPorts = { photo: productPhoto, render: renderDealCards },
+  options?: DealCopyOptions): Promise<DealCard> {
+  const copy = dealCopy(products, batchId, now, options);
   const photos = await Promise.all(products.map(product => ports.photo(product)));
   // The cover and closing deliberately reuse actual product photographs, without pretending to be distinct news photos.
   const backgrounds = [photos[0]!, ...photos, photos.at(-1)!];

@@ -59,7 +59,8 @@ export interface ReviewContext {
 interface GenerateBase { readonly mode: PrivateTextMode; readonly backlog: number; readonly content: PrivateContentDeps }
 export type GenerateRequest = (GenerateBase & ({ readonly kind: "text" } | { readonly kind: "photo"; readonly reference: PhotoReference; readonly scene?: PhotoScene }))
   | { readonly kind: "deal"; readonly backlog: number; readonly requestId?: string;
-    readonly generate: (products: readonly DealProduct[], batchId: string, candidateAt: number) => Promise<DealCard> }
+    readonly generate: (products: readonly DealProduct[], batchId: string, candidateAt: number,
+      recentCaptions?: readonly string[]) => Promise<DealCard> }
   | { readonly kind: "card-news"; readonly backlog: number; readonly candidates?: string; readonly requestId?: string;
     /** The owner named the topic: a recently used one is allowed, every other admission rule still applies. */
     readonly ownerRequested?: boolean;
@@ -240,9 +241,15 @@ async function createDraft(ctx: ReviewContext, request: GenerateRequest): Promis
       const select = (drafts: readonly NormalDraft[], at: number) =>
         selectDealProducts(batch.products, posted(drafts), at, undefined, trial).slice(0, DEAL_CARD_PRODUCTS);
       const products = select(snapshot.drafts, now);
+      const recentCaptions = snapshot.drafts
+        .filter(draft => draft.normalTheme === DEAL_THEME && (draft.persona ?? "eunji") === "eunji" &&
+          !priceChanged.has(draft.id) && !dealCarriedOver(draft) && draft.main.trim() !== "")
+        .toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id))
+        .slice(-8)
+        .map(draft => draft.main);
       const pinnedReply = linkFirstDealReply(products[0]!);
-      const textPost = formatArm === "text" ? dealTextCopy(products, batch.batchId) : undefined;
-      const card = textPost === undefined ? await request.generate(products, batch.batchId, now) : undefined;
+      const textPost = formatArm === "text" ? dealTextCopy(products, batch.batchId, { recentCaptions }) : undefined;
+      const card = textPost === undefined ? await request.generate(products, batch.batchId, now, recentCaptions) : undefined;
       return await withLock<Created>(ctx.store, async () => {
         const history = await ctx.store.read(), at = ctx.now().getTime(), fresh = await readReplacementDealBatch(ctx.dataDir, ctx.account.id);
         const admission = dealGenerationGate(history, at, [], undefined, await dealPriceChangedIds(ctx.dataDir), automatic);

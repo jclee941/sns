@@ -8,6 +8,7 @@ import type { measureCardLayout, renderCards } from "./card-news-render";
 import type { CardPerformanceWeights, TopicDecision, TrendCategory, TrendTone, TrendsPorts } from "./card-news-trends";
 import type { ChatSchema } from "./chat-schema";
 import type { Message } from "./llm-client";
+import type { CardCaptionStyle } from "./style-profile";
 
 export { CARD_COVER_HOOKS, CARD_VISION_FALLBACK_MODEL, DEFAULT_CARD_JUDGE_MODEL };
 
@@ -92,6 +93,8 @@ export interface CardGenerationPorts {
   readonly publicData?: (kind: PublicDataKind, input: { now: number; used: ReadonlySet<string> }) => Promise<PublicDataSubjectResult>;
   readonly performance?: CardPerformanceWeights;
   readonly loadPerformance?: (now: number) => Promise<CardPerformanceWeights>;
+  readonly topCaptionStyles?: readonly CardCaptionStyle[];
+  readonly loadStyleFeedback?: (now: number) => Promise<readonly CardCaptionStyle[]>;
   readonly report?: (decision: TopicDecision) => void;
   /** Monotonic clock; delay resolves after advancing it by at least milliseconds. */
   readonly timing?: { readonly now: () => number; readonly delay: (milliseconds: number) => Promise<void> };

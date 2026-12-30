@@ -112,7 +112,7 @@ export type ChatOptions<S extends ChatSchema> = {
   readonly signal?: AbortSignal; readonly purpose?: "post" | "card";
   /** False keeps the request on its configured model: a vision route must not move to models chosen for text. */
   readonly fallback?: boolean;
-  readonly logPurpose?: "daily-life-caption" | "photo-caption";
+  readonly logPurpose?: "daily-life-caption" | "photo-caption" | "deal-caption-tail";
   readonly redirect?: RequestRedirect;
   readonly environment?: Readonly<Record<string, string>>;
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;

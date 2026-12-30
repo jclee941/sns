@@ -22,6 +22,7 @@ import { load, ReviewCliError, reviewRuntimeFromEnv, reviewTargetConfig } from "
 export { cardTelegramConfig, load, ReviewCliError, reviewRuntimeFromEnv, reviewTargetConfig, slackTargetConfig, telegramConfig } from "./review-target-config";
 import { readCardPerformance } from "../growth/card-performance";
 import { GrowthDataError } from "../growth/growth";
+import { EMPTY_STYLE_FEEDBACK, readStyleFeedback, type StyleFeedback } from "../growth/style-feedback";
 import { writeFillerPost, writeReciprocityInvitation } from "../content/writer";
 import { cardBackgroundBudget, CARD_PUBLIC_DATA_LOOKUP_MS, CardNewsError, generateCardNews } from "../content/card-news";
 import type { CardConfig, CardGenerationPorts, CardMode, CardNews } from "../content/card-news";
@@ -43,7 +44,8 @@ import type { NormalSnapshot } from "../content/normal-posts";
 import { scheduledPreviewGrants, type PreviewGrants } from "./card-auto-preview";
 import { dealAutoPublishEnabled, dealPriceChangedIds } from "../content/deal-publication-policy";
 import { DEAL_THEME, DealError } from "../content/deal-source";
-import { generateDealCard, type DealCard } from "../content/deal-card";
+import { generateDealCard, type DealCard, type DealCopyOptions } from "../content/deal-card";
+import { writeDealCaptionTail } from "../content/deal-copy-llm";
 import type { DealProduct } from "../content/deal-source";
 import { dealDailyEnabled, dealRequests, processDealRequest, requestOwnerDeal, type OwnerDealRequestValue } from "./deal-requests";
 import type { ReviewAccount, ReviewMessageId } from "./review-types";
@@ -65,7 +67,7 @@ export interface ReviewCliPorts {
   readonly card?: typeof generateCardNews;
   readonly publicData?: CardGenerationPorts["publicData"];
   readonly deal?: (products: readonly DealProduct[], batchId: string, now: number, fontPath: string,
-    serifFontPath: string, accountHandle: string) => Promise<DealCard>;
+    serifFontPath: string, accountHandle: string, options?: DealCopyOptions) => Promise<DealCard>;
   readonly daily?: (snapshot: NormalSnapshot, now: number) => Promise<DailyLifePost>;
   readonly webtoon?: (snapshot: NormalSnapshot) => Promise<WebtoonPost>;
   readonly textStory?: (snapshot: NormalSnapshot) => Promise<TextStoryPost>;
@@ -224,6 +226,16 @@ function summarize(draft: NormalDraft): CandidateSummary | null {
 const succeeded = (value: ReviewValue): boolean =>
   ["requested", "generated", "offered", "no_action", "list", "status"].includes(value.status);
 
+function loadStyleFeedback(ports: ReviewCliPorts, accountId: string | undefined, now: number): Promise<StyleFeedback> {
+  if (accountId === undefined) return Promise.resolve(EMPTY_STYLE_FEEDBACK);
+  return readStyleFeedback(ports.dataDir ?? DEFAULT_DATA_DIR, accountId, now).catch(error => {
+    // Style feedback is only a structural rhythm hint: an unreadable checkpoint logs once and never blocks generation.
+    if (!(error instanceof GrowthDataError)) throw error;
+    console.error(JSON.stringify({ event: "style_feedback_unavailable", reason: error.reason }));
+    return EMPTY_STYLE_FEEDBACK;
+  });
+}
+
 /** Quality inspection only: no account/store/Telegram resolution, approval, runtime writes or publishing. */
 function generateReviewCard(ports: ReviewCliPorts, config: CardConfig, previous: readonly string[]): Promise<CardNews> {
   const generate = ports.card ?? generateCardNews;
@@ -235,8 +247,16 @@ function generateReviewCard(ports: ReviewCliPorts, config: CardConfig, previous:
       return {};
     })
     : undefined;
+  const loadCardStyleFeedback = ports.card === undefined && config.accountId !== undefined
+    ? (now: number) => loadStyleFeedback(ports, config.accountId, now).then(feedback => feedback.cardCaptionStyles)
+    : undefined;
   if (config.requestedData === undefined) {
-    return loadPerformance === undefined ? generate(config, previous) : generate(config, previous, { loadPerformance });
+    return loadPerformance === undefined && loadCardStyleFeedback === undefined
+      ? generate(config, previous)
+      : generate(config, previous, {
+        ...(loadPerformance === undefined ? {} : { loadPerformance }),
+        ...(loadCardStyleFeedback === undefined ? {} : { loadStyleFeedback: loadCardStyleFeedback }),
+      });
   }
   const now = () => ports.now().getTime();
   const publicData: NonNullable<CardGenerationPorts["publicData"]> = ports.publicData ?? ((kind, input) => {
@@ -248,6 +268,7 @@ function generateReviewCard(ports: ReviewCliPorts, config: CardConfig, previous:
   return generate(config, previous, {
     publicData: (kind, input) => publicData(kind, { ...input, now: now() }),
     ...(loadPerformance === undefined ? {} : { loadPerformance }),
+    ...(loadCardStyleFeedback === undefined ? {} : { loadStyleFeedback: loadCardStyleFeedback }),
   });
 }
 
@@ -376,13 +397,23 @@ export async function runReview(args: readonly string[], ports: ReviewCliPorts =
     if ((parsed.kind === "webtoon" && !plan?.webtoon) || (parsed.kind === "text-story" && !plan?.story))
       return finish({ status: "no_action", reason: "scheduled_preview_disabled" });
     if (parsed.kind === "webtoon") {
-      const result = await generateCandidate(ctx, { kind: "webtoon", backlog, generate: snapshot =>
-        (ports.webtoon ?? (current => generateWebtoon(current, { dataDir, env, now: ports.now().getTime() })))(snapshot) });
+      const result = await generateCandidate(ctx, { kind: "webtoon", backlog, generate: async snapshot => {
+        if (ports.webtoon !== undefined) return ports.webtoon(snapshot);
+        const now = ports.now().getTime();
+        const feedback = await loadStyleFeedback(ports, account.id, now);
+        return generateWebtoon(snapshot, { dataDir, env, now },
+          feedback.storyStyles.length > 0 ? { topStyles: feedback.storyStyles } : {});
+      } });
       return result.status === "busy" ? { code: 75, value: result } : finish(result);
     }
     if (parsed.kind === "text-story") {
-      const result = await generateCandidate(ctx, { kind: "text-story", backlog, generate: snapshot =>
-        (ports.textStory ?? (current => generateTextStory(current, { env, now: ports.now().getTime() })))(snapshot) });
+      const result = await generateCandidate(ctx, { kind: "text-story", backlog, generate: async snapshot => {
+        if (ports.textStory !== undefined) return ports.textStory(snapshot);
+        const now = ports.now().getTime();
+        const feedback = await loadStyleFeedback(ports, account.id, now);
+        return generateTextStory(snapshot, { env, now },
+          feedback.storyStyles.length > 0 ? { topStyles: feedback.storyStyles } : {});
+      } });
       return result.status === "busy" ? { code: 75, value: result } : finish(result);
     }
     if (parsed.kind === "daily-life") {
@@ -401,10 +432,27 @@ export async function runReview(args: readonly string[], ports: ReviewCliPorts =
       if (binding.persona !== "eunji" || env["SNS_DEAL_ENABLED"] !== "true" || ports.ambient["SNS_DEAL_ENABLED"] === "false")
         throw new ReviewCliError("review_mode_required");
       const generate = (requestId?: string) => generateCandidate(ctx, { kind: "deal", backlog,
-        ...(requestId === undefined ? {} : { requestId }), generate: (products, batchId, candidateAt) =>
-          (ports.deal ?? generateDealCard)(products, batchId, candidateAt,
-            env["SNS_CARD_FONT_PATH"] ?? "/usr/share/fonts/truetype/nanum/NanumBarunGothic.ttf",
-            env["SNS_CARD_SERIF_FONT_PATH"] ?? DEFAULT_CARD_SERIF_FONT, account.username) });
+        ...(requestId === undefined ? {} : { requestId }), generate: async (products, batchId, candidateAt, recentCaptions) => {
+          const fontPath = env["SNS_CARD_FONT_PATH"] ?? "/usr/share/fonts/truetype/nanum/NanumBarunGothic.ttf";
+          const serifFontPath = env["SNS_CARD_SERIF_FONT_PATH"] ?? DEFAULT_CARD_SERIF_FONT;
+          if (ports.deal !== undefined) {
+            return ports.deal(products, batchId, candidateAt, fontPath, serifFontPath, account.username,
+              recentCaptions?.length ? { recentCaptions } : undefined);
+          }
+          const feedback = await loadStyleFeedback(ports, account.id, candidateAt);
+          const tail = products.length === 1
+            ? await writeDealCaptionTail({
+              product: products[0]!,
+              batchId,
+              recentCaptions,
+              ...(feedback.dealCaptionStyles.length > 0 ? { topStyles: feedback.dealCaptionStyles } : {}),
+            }, { env })
+            : null;
+          return generateDealCard(products, batchId, candidateAt, fontPath, serifFontPath, account.username, undefined, {
+            ...(recentCaptions?.length ? { recentCaptions } : {}),
+            ...(tail === null ? {} : { tail }),
+          });
+        } });
       if (parsed.kind === "deal" && !parsed.queued) return finish(await generate());
       if (!hasCardDestination(telegram)) throw new ReviewCliError(isSlackConfig(telegram) ? "slack_config" : "telegram_config");
       const runtime = reviewRuntimeFromEnv(env, account, telegram);

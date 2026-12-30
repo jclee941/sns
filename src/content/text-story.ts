@@ -5,6 +5,7 @@ import type { PersonaContextReader } from "./persona-generation-context";
 import { closingRepeats, postClosing } from "./post-closing";
 import { StoryError, STORY_PROMOTION, writeStory } from "./story";
 import { TEXT_STORY_THEME } from "./story-policy";
+import type { StoryStyle } from "./style-profile";
 import { recentWebtoonTopics, webtoonHistory } from "./webtoon";
 import { originalPostLength, plainCopy } from "./writer";
 
@@ -93,6 +94,7 @@ export async function generateTextStory(
     readonly fetch?: typeof fetch;
     readonly personaContext?: PersonaContextReader;
     readonly complete?: NonNullable<Parameters<typeof writeStory>[1]>["complete"];
+    readonly topStyles?: readonly StoryStyle[];
   } = {},
 ): Promise<TextStoryPost> {
   if (ports.complete === undefined && !/^[!-~]+$/u.test(config.env["CLIPROXY_API_KEY"] ?? "")) {
@@ -103,7 +105,11 @@ export async function generateTextStory(
   for (let attempt = 0; attempt < 2; attempt++) {
     let generated: { readonly main: string; readonly inspiration: "archive" | "persona" };
     try {
-      generated = await writeStory({ topic, recentTopics: triedTopics }, {
+      generated = await writeStory({
+        topic,
+        recentTopics: triedTopics,
+        ...(ports.topStyles?.length ? { topStyles: ports.topStyles } : {}),
+      }, {
         environment: config.env,
         signal: AbortSignal.timeout(120_000),
         ...(ports.fetch === undefined ? {} : { fetch: ports.fetch }),

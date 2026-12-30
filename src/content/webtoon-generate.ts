@@ -6,10 +6,11 @@ import { renderWebtoonImage, webtoonImageConfig } from "./webtoon-image";
 import { renderWebtoonPanels } from "./webtoon-render";
 import { redditInspiration } from "./webtoon-reddit";
 import type { ArticlePorts } from "./card-news-article";
+import type { StoryStyle } from "./style-profile";
 
 export async function generateWebtoon(snapshot: NormalSnapshot, config: {
   readonly dataDir: string; readonly env: Readonly<Record<string, string>>; readonly now: number;
-}, ports: { readonly fetch?: typeof fetch; readonly reddit?: ArticlePorts } = {}) {
+}, ports: { readonly fetch?: typeof fetch; readonly reddit?: ArticlePorts; readonly topStyles?: readonly StoryStyle[] } = {}) {
   const { dataDir, env, now } = config;
   const fetcher = ports.fetch ?? fetch;
   const imageConfig = await webtoonImageConfig(dataDir, env);
@@ -20,6 +21,7 @@ export async function generateWebtoon(snapshot: NormalSnapshot, config: {
   const inspiration = await redditInspiration({ dataDir, now }, ports.reddit);
   const script = await writeWebtoonScript(webtoonHistory(snapshot), {
     environment: env, signal: AbortSignal.timeout(300_000), fetch: fetcher, inspiration,
+    ...(ports.topStyles?.length ? { topStyles: ports.topStyles } : {}),
   });
   const service = bunPhotoService({ apiKey: key, ...(base ? { llmBaseUrl: base } : {}) });
   const images = await Promise.all(script.panels.map(async (panel, index) => {
