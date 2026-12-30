@@ -117,6 +117,8 @@ test("cloudflare-deploy workflow keeps fail-closed secret gate, serialized concu
   expect(workflow).toContain("bun install --frozen-lockfile");
   expect(workflow).toContain("/_cf/status?lite=1");
   expect(workflow).toContain("Math.min(fetchTimeoutMs, deadline - Date.now())");
+  const verifyTimeoutMatch = /const verifyTimeoutMs = (\d[\d_]*);/u.exec(workflow);
+  expect(Number(verifyTimeoutMatch?.[1]?.replaceAll("_", ""))).toBeGreaterThanOrEqual(600_000);
   const cfPkg = JSON.parse(readFileSync(join(REPO_ROOT, "cloudflare/package.json"), "utf8")) as {
     devDependencies?: Record<string, string>;
   };

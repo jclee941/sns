@@ -81,7 +81,7 @@
 
 - **퍼블릭 저장소 안전 계약**: 커스텀 도메인 `routes`는 `cloudflare/wrangler.jsonc`에 커밋하지 않습니다. 워크플로는 실행 시점에만 `SNS_CF_ROUTE_PATTERN` 시크릿과 `SNS_GIT_SHA`/`SNS_BUILT_AT` 빌드 변수를 주입한 비추적 임시 파일 `cloudflare/wrangler.deploy.jsonc`를 생성해 배포하고, `if: always()` 단계에서 즉시 삭제합니다(도메인·토큰·진단 원문 로그 출력 금지).
 - **Fail-closed 시크릿 게이트**: 아래 필수 시크릿 중 하나라도 미등록이면 배포를 실패 루프에 빠뜨리지 않고 `GITHUB_STEP_SUMMARY`에 누락된 시크릿 이름만 안내한 뒤 안전 종료합니다.
-- **배포 및 검증 순서**: GHCR 로그인 → 사전 `POST /_cf/flush`(standby `409`는 정상 통과, 긴급 복구 시 `workflow_dispatch`의 `skip_pre_flush` 사용 가능) → `cloudflare/bun.lock` 고정 `wrangler`로 `SNS_GIT_SHA=${{ github.sha }}`·`SNS_BUILT_AT` 빌드 인자 포함 `wrangler deploy` → `GET /_cf/status?lite=1`에서 `running: true`, `ready: true`(active 모드는 `/run/sns-r2-restored` + `web` `8790` 응답 완료), `imageMismatch: false`, `modeMismatch: false`, `deployedCommit == github.sha` 확인(최대 360초 대기).
+- **배포 및 검증 순서**: GHCR 로그인 → 사전 `POST /_cf/flush`(standby `409`는 정상 통과, 긴급 복구 시 `workflow_dispatch`의 `skip_pre_flush` 사용 가능) → `cloudflare/bun.lock` 고정 `wrangler`로 `SNS_GIT_SHA=${{ github.sha }}`·`SNS_BUILT_AT` 빌드 인자 포함 `wrangler deploy` → `GET /_cf/status?lite=1`에서 `running: true`, `ready: true`(active 모드는 `/run/sns-r2-restored` + `web` `8790` 응답 완료), `imageMismatch: false`, `modeMismatch: false`, `deployedCommit == github.sha` 확인(최대 600초 대기).
 
 | GitHub Actions 시크릿 | 용도 | 예시(플레이스홀더) |
 | --- | --- | --- |
