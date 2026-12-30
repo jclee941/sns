@@ -175,18 +175,17 @@ async function readCfInfraStatus(paths: CfInfraStatusPaths, now: number): Promis
       if (!object(raw) || typeof raw["ok"] !== "boolean") {
         incomplete = true;
         defects.push(makeInfraDefect("cf_r2_sync_failure", "r2-sync", "r2_status_invalid"));
+      } else if (raw["lastSweepOk"] === false || raw["ok"] === false) {
+        const rawErr = raw["lastSweepOk"] === false
+          ? (raw["lastSweepError"] ?? raw["lastError"])
+          : (raw["lastError"] ?? raw["lastSweepError"]);
+        defects.push(makeInfraDefect("cf_r2_sync_failure", "r2-sync", sanitizeInfraReason(rawErr, "r2_sync_unhealthy")));
       } else {
         const tsRaw = raw["lastSweepAt"] ?? raw["lastSyncedAt"];
-        if (tsRaw !== undefined && tsRaw !== null &&
-          (typeof tsRaw !== "number" || !Number.isFinite(tsRaw) || tsRaw < 0 || tsRaw > now + CLOCK_SKEW_MS)) {
+        if (typeof tsRaw !== "number" || !Number.isFinite(tsRaw) || tsRaw < 0 || tsRaw > now + CLOCK_SKEW_MS) {
           incomplete = true;
           defects.push(makeInfraDefect("cf_r2_sync_failure", "r2-sync", "r2_status_invalid"));
-        } else if (raw["lastSweepOk"] === false || raw["ok"] === false) {
-          const rawErr = raw["lastSweepOk"] === false
-            ? (raw["lastSweepError"] ?? raw["lastError"])
-            : (raw["lastError"] ?? raw["lastSweepError"]);
-          defects.push(makeInfraDefect("cf_r2_sync_failure", "r2-sync", sanitizeInfraReason(rawErr, "r2_sync_unhealthy")));
-        } else if (typeof tsRaw === "number" && now - tsRaw > R2_STATUS_STALE_MS) {
+        } else if (now - tsRaw > R2_STATUS_STALE_MS) {
           defects.push(makeInfraDefect("cf_r2_sync_failure", "r2-sync", "r2_sync_stale"));
         }
       }

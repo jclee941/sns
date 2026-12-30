@@ -322,13 +322,15 @@ test("Cloudflare R2 and proxy local status probes validate schema, detect stalen
   // Missing status files (ENOENT) yield zero defects.
   expect(await readCfInfraDefects({ r2StatusPath, proxyStatusPath }, START)).toEqual([]);
 
-  // Empty objects and future timestamps are rejected as invalid (never silently healthy).
+  // Empty objects, missing timestamps on ok:true, and future timestamps are rejected as invalid (never silently healthy).
   await writeFile(r2StatusPath, "{}");
   await writeFile(proxyStatusPath, JSON.stringify({ ok: true, checkedAt: START + 10 * 60_000 }));
   expect((await readCfInfraDefects({ r2StatusPath, proxyStatusPath }, START)).map(d => d.reason)).toEqual([
     "r2_status_invalid",
     "proxy_status_invalid",
   ]);
+  await writeFile(r2StatusPath, JSON.stringify({ ok: true }));
+  expect((await readCfInfraDefects({ r2StatusPath }, START)).map(d => d.reason)).toEqual(["r2_status_invalid"]);
 
   // Corrupt JSON reports unreadable, while stale r2-sync and ok:false proxy report exact sanitized reasons.
   await writeFile(r2StatusPath, "{not-json");
