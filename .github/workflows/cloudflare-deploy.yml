@@ -180,8 +180,8 @@ jobs:
             const token = (process.env.SNS_CF_ADMIN_TOKEN ?? "").trim();
             const expectedSha = (process.env.SNS_GIT_SHA ?? "").trim();
             const summaryPath = process.env.GITHUB_STEP_SUMMARY;
-            // Budget covers graceful stop + final R2 flush (~69s) plus cold image pull, R2 restore, and 29 supervisor services.
-            const verifyTimeoutMs = 360_000;
+            // Measured cutover takes ~445s (DO version propagation ~316s + graceful stop/R2 flush ~66s + R2 V2 restore & supervisor boot ~63s); 600s leaves headroom.
+            const verifyTimeoutMs = 600_000;
             const fetchTimeoutMs = 150_000;
             const retryDelayMs = 10_000;
             const startedAt = Date.now();
