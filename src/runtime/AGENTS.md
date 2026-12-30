@@ -20,6 +20,7 @@ The in-pod scheduler (`scheduler.ts`), its durable per-job receipts (`job-outcom
 | Health findings | `health.ts`, `health-{types,probes,delivery}.ts` | Facade over typed discriminated-union `HealthFinding` (`health-types.ts`), read-only probes (`health-probes.ts`), and ledger delivery (`health-delivery.ts`); `OUTCOME_CLOCK_SKEW_MS` lives in `job-outcomes.ts` |
 | Telegram alert text | `health-alert.ts`, `alert-korean.ts` | Delivery ledger and recovery notices; owner topic only |
 | GitHub error issues and autofix | `error-issues.ts`, `error-issues-autofix*.ts` | Alerts, not retry authority; `ERROR_REPOSITORY` is fixed (`repository_refused` otherwise); REST inventory, never search; autofix runs in a Docker sandbox with `--network none --read-only` and hooks disabled; `health-cli.ts:48-52` creates issues only when the issue env file sets `SNS_ERROR_ISSUES_ENABLED=true` and the ambient value is not `false` |
+| T3 Code defect webhook | `t3-defect-webhook.ts`, `health-cli.ts` | Fail-closed protected env grant (`SNS_T3_DEFECT_WEBHOOK_ENV_PATH`, ambient may only restrict), HMAC-SHA256 (`X-T3-Signature-256`), `publicFinding`-redacted payload + optional local CF status files (`SNS_CF_R2_STATUS_PATH`, `SNS_CF_PROXY_STATUS_PATH`), durable cooldown ledger (`*.t3-defect.json`), fail-open on delivery errors |
 
 ## CONVENTIONS
 

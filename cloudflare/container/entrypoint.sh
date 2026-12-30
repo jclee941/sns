@@ -57,6 +57,11 @@ write_scoped_env "$SECRET_DIR/runtime-config.env" \
   SNS_DEFAULT_LLM_BASE_URL \
   SNS_NO_PROXY_EXTRA
 
+write_scoped_env "$SECRET_DIR/t3-defect.env" \
+  SNS_T3_DEFECT_WEBHOOK_ENABLED \
+  SNS_T3_DEFECT_WEBHOOK_URL \
+  SNS_T3_DEFECT_WEBHOOK_SECRET
+
 unset \
   SNS_UPSTREAM_PROXY_HOST \
   SNS_UPSTREAM_PROXY_SOCKS_PORT \
@@ -74,7 +79,10 @@ unset \
   SNS_DEAL_CHANNEL_ID \
   SNS_PUBLIC_BASE_URL \
   SNS_DEFAULT_LLM_BASE_URL \
-  SNS_NO_PROXY_EXTRA
+  SNS_NO_PROXY_EXTRA \
+  SNS_T3_DEFECT_WEBHOOK_ENABLED \
+  SNS_T3_DEFECT_WEBHOOK_URL \
+  SNS_T3_DEFECT_WEBHOOK_SECRET
 
 # Create REAL directories (never symlinks) because file-lock.ts (O_NOFOLLOW),
 # browser-login-config.ts, core-storage.ts, and preflight.sh reject symlinks.
