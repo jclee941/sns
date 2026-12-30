@@ -24,12 +24,37 @@ if (import.meta.main) {
       await using lease = turn.lease;
       await using ticket = turn.ticket;
       await using gate = turn.gate;
-      const enteredAt = Date.now();
-      activity?.entered(enteredAt);
-      // TERM may kill this wrapper first. Both leases remain with the CLI until its drain ends.
-      const child = Bun.spawn(command, { env: publishEnvironment(job, enteredAt, process.env),
-        stdio: ["inherit", "inherit", "inherit", lease.fd, ticket.fd, ...(gate === null ? [] : [gate.fd])] });
-      process.exitCode = await child.exited;
+      let child: Bun.Subprocess | null = null;
+      let childExited = false;
+      let termReceived = false;
+      // Forward TERM to the child and wait for child.exited before releasing .active and the leases,
+      // so health never observes an inactive gap during drain (SIGKILL still reclaims the group).
+      const forwardTerm = () => {
+        termReceived = true;
+        if (child !== null && !childExited) {
+          try { child.kill("SIGTERM"); } catch { /* child already exited */ }
+        }
+      };
+      process.on("SIGTERM", forwardTerm);
+      try {
+        if (termReceived) {
+          process.exitCode = 143;
+        } else {
+          const enteredAt = Date.now();
+          activity?.entered(enteredAt);
+          child = Bun.spawn(command, {
+            env: publishEnvironment(job, enteredAt, process.env),
+            stdio: ["inherit", "inherit", "inherit", lease.fd, ticket.fd, ...(gate === null ? [] : [gate.fd])],
+          });
+          if (termReceived) {
+            try { child.kill("SIGTERM"); } catch { /* child already exited */ }
+          }
+          process.exitCode = await child.exited;
+          childExited = true;
+        }
+      } finally {
+        process.off("SIGTERM", forwardTerm);
+      }
     }
   } finally { await activity?.close(); }
 }

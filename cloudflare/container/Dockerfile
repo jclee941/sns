@@ -43,6 +43,14 @@ COPY --chmod=0755 cloudflare/container/entrypoint.sh /usr/local/bin/sns-cf-entry
 COPY cloudflare/container/supervisord.conf /etc/supervisor/sns-active.conf
 COPY cloudflare/container/supervisord-standby.conf /etc/supervisor/sns-standby.conf
 
+ARG SNS_GIT_SHA=unknown
+ARG SNS_BUILT_AT=unknown
+RUN set -eu; \
+    sha=$(printf '%s' "${SNS_GIT_SHA:-unknown}" | tr -cd 'A-Za-z0-9._-'); \
+    built=$(printf '%s' "${SNS_BUILT_AT:-unknown}" | tr -cd 'A-Za-z0-9.:+-'); \
+    printf '{"deployedCommit":"%s","builtAt":"%s"}\n' "${sha:-unknown}" "${built:-unknown}" > /etc/sns-build-info.json; \
+    chmod 0444 /etc/sns-build-info.json
+
 EXPOSE 8790
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD ["curl", "--fail", "--silent", "--max-time", "3", "http://127.0.0.1:8790/"]

@@ -18,6 +18,22 @@ if (mode === "wait" || mode === "position") {
     writeSync(1, "I");
     await Bun.stdin.text();
   }
+} else if (mode === "drain") {
+  // Child fixture for publish-queue-cli SIGTERM drain verification: reports ready ("R"), reports
+  // SIGTERM receipt ("T"), holds until stdin closes, then exits with the requested code.
+  const exitCode = Number(Bun.argv[5] ?? "143");
+  await validateLockFd(3, lock, false);
+  const done = Promise.withResolvers<void>();
+  const onTerm = () => {
+    writeSync(1, "T");
+  };
+  process.on("SIGTERM", onTerm);
+  writeSync(1, "R");
+  await Bun.stdin.text();
+  process.off("SIGTERM", onTerm);
+  done.resolve();
+  await done.promise;
+  process.exitCode = exitCode;
 } else {
   // Replacement for the selected CLI only: verify the same kernel proof inside the real wrapper.
   await validateLockFd(3, lock, false);

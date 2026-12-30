@@ -90,6 +90,28 @@ test("wrangler.jsonc names the sns Worker and keeps custom-domain routes out of 
   const sample = parseJsonc('{\n  "url": "https://example.invalid/a//b/*c*/", // inline\n  /* block */\n  "list": [1, 2,],\n}') as Record<string, unknown>;
   expect(sample).toEqual({ url: "https://example.invalid/a//b/*c*/", list: [1, 2] });
   expect(() => parseJsonc('{"a": 1} /* unterminated')).toThrow("unterminated_block_comment");
+
+  const ignore = readFileSync(join(REPO_ROOT, "cloudflare/.gitignore"), "utf8");
+  expect(ignore).toContain("wrangler.local.jsonc");
+  expect(ignore).toContain("wrangler.deploy.jsonc");
+});
+
+test("cloudflare-deploy workflow keeps fail-closed secret gate, serialized concurrency, and always cleanup", () => {
+  const workflow = readFileSync(join(REPO_ROOT, ".github/workflows/cloudflare-deploy.yml"), "utf8");
+  expect(workflow).toContain("group: cloudflare-deploy");
+  expect(workflow).toContain("cancel-in-progress: false");
+  for (const secret of [
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "SNS_CF_ROUTE_PATTERN",
+    "SNS_CF_ADMIN_TOKEN",
+    "SNS_GHCR_TOKEN",
+  ]) {
+    expect(workflow).toContain(secret);
+  }
+  expect(workflow).toContain("GITHUB_STEP_SUMMARY");
+  expect(workflow).toContain("if: always()");
+  expect(workflow).toContain("rm -f cloudflare/wrangler.deploy.jsonc");
 });
 
 test("served-models URLs default to .invalid placeholders when env overrides are unset", () => {

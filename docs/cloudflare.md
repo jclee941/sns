@@ -75,11 +75,27 @@
 
 커스텀 도메인 존의 `http_request_firewall_custom` 규칙에 운영 호스트의 `/media/*`, `/webhook`, `/_cf/*`, `/`, `/health` 경로만 한정해 `securityLevel`/`http_request_sbfm`/`bic`/`hot`/`uaBlock` 스킵 규칙을 등록합니다(`/webhook`은 HMAC 서명, `/media/once/*`는 일회성 암호화 토큰, `/_cf/*`는 Bearer 토큰으로 별도 인증됨).
 
+## 자동 배포 (GitHub Actions CD)
+
+`main` 브랜치에 `src/**`, `cloudflare/**`, `package.json`, `bun.lock` 변경이 병합되면 [`.github/workflows/cloudflare-deploy.yml`](../.github/workflows/cloudflare-deploy.yml)이 자동으로 실행됩니다(`workflow_dispatch` 수동 실행 지원, `concurrency: cloudflare-deploy` 직렬화).
+
+- **퍼블릭 저장소 안전 계약**: 커스텀 도메인 `routes`는 `cloudflare/wrangler.jsonc`에 커밋하지 않습니다. 워크플로는 실행 시점에만 `SNS_CF_ROUTE_PATTERN` 시크릿과 `SNS_GIT_SHA`/`SNS_BUILT_AT` 빌드 변수를 주입한 비추적 임시 파일 `cloudflare/wrangler.deploy.jsonc`를 생성해 배포하고, `if: always()` 단계에서 즉시 삭제합니다(도메인·토큰·진단 원문 로그 출력 금지).
+- **Fail-closed 시크릿 게이트**: 아래 필수 시크릿 중 하나라도 미등록이면 배포를 실패 루프에 빠뜨리지 않고 `GITHUB_STEP_SUMMARY`에 누락된 시크릿 이름만 안내한 뒤 안전 종료합니다.
+- **배포 및 검증 순서**: GHCR 로그인 → 사전 `POST /_cf/flush`(standby `409`는 정상 통과, 긴급 복구 시 `workflow_dispatch`의 `skip_pre_flush` 사용 가능) → `SNS_GIT_SHA=${{ github.sha }}`·`SNS_BUILT_AT` 빌드 인자 포함 `wrangler deploy` → `GET /_cf/status`에서 `running: true`, `imageMismatch: false`, `modeMismatch: false`, `deployedCommit == github.sha` 확인.
+
+| GitHub Actions 시크릿 | 용도 | 예시(플레이스홀더) |
+| --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` | Workers / Containers 배포 권한이 있는 Cloudflare API 토큰 | `cf_api_token_placeholder` |
+| `CLOUDFLARE_ACCOUNT_ID` | 대상 Cloudflare 계정 ID | `00000000000000000000000000000000` |
+| `SNS_CF_ROUTE_PATTERN` | 운영 커스텀 도메인 호스트명(`custom_domain: true`) | `sns.example.invalid` |
+| `SNS_CF_ADMIN_TOKEN` | `/_cf/flush`·`/_cf/status` 인증용 Bearer 토큰 | `admin_token_placeholder` |
+| `SNS_GHCR_TOKEN` | `ghcr.io/jclee941/sns/*` 베이스 이미지 풀용 토큰 | `ghp_placeholder` |
+
 ## 관리 엔드포인트 (`Authorization: Bearer $SNS_CF_ADMIN_TOKEN`)
 
 | 엔드포인트 | 메서드 | 설명 |
 | --- | --- | --- |
-| `/_cf/status?deep=1` | `GET` | `diagnostics.stdout`에 Supervisor, 프록시, R2 V2, CDP, 뷰어 상태 출력 |
+| `/_cf/status?deep=1` | `GET` | 컨테이너 상태, `deployedCommit`/`builtAt`(`/etc/sns-build-info.json`, 미존재 시 `null`), `diagnostics.stdout`(Supervisor, 프록시, R2 V2, CDP, 뷰어) 출력 |
 | `/_cf/exec` | `POST` | `{ "argv": ["..."] }` 형식으로 컨테이너 명령 실행(출력 최대 1 MiB) |
 | `/_cf/flush` | `POST` | `active` 상태에서 현재 컨테이너 상태를 R2 V2로 즉시 flush |
 | `/_cf/restart` | `POST` | `SIGTERM` 전송(R2 flush 포함) 후 컨테이너 재기동 |

@@ -20,11 +20,12 @@ import {
   jobFailureKey,
   OUTCOME_CLOCK_SKEW_MS,
   readJobOutcome,
+  TARGET_SCOPED_FAILURE_KEY,
 } from "./job-outcomes";
 import type { JobOutcome, JobRunOutcome } from "./job-outcomes";
 import { REPEATED_FAILURE_THRESHOLD } from "./health-types";
 import type { HealthConfig, HealthFinding, HealthResult } from "./health-types";
-import { JOBS, scheduleGaps } from "./scheduler";
+import { failureBackoffMs, JOBS, nextScheduledFire, scheduleGaps } from "./scheduler";
 
 /** A run may be in flight for its whole timeout after the longest schedule gap; beyond this the job is not running. */
 const FRESHNESS_GRACE_MS = 10 * 60_000;
@@ -86,9 +87,19 @@ export function dealEmptyStreakRunIds(outcome: JobOutcome): readonly string[] {
 function outcomeFindings(job: string, outcome: JobOutcome, config: HealthConfig, now: number, active: boolean): HealthFinding[] {
   const findings: HealthFinding[] = [];
   const spec = JOBS[job as keyof typeof JOBS];
-  const gap = scheduleGaps(spec.schedule, "dealHourSchedule" in spec ? spec.dealHourSchedule : undefined);
-  const staleAfter = gap.longest + spec.timeout * 1000 + FRESHNESS_GRACE_MS;
-  if (!active && now - outcome.finishedAt > staleAfter)
+  const dealHourSchedule = "dealHourSchedule" in spec ? spec.dealHourSchedule : undefined;
+  const gap = scheduleGaps(spec.schedule, dealHourSchedule);
+  const runBudgetMs = spec.timeout * 1000 + FRESHNESS_GRACE_MS;
+  let staleDeadline = outcome.finishedAt + gap.longest + runBudgetMs;
+  const failure = outcome.repeatedFailure;
+  if (!("quotaCadence" in spec && spec.quotaCadence) &&
+    failure !== undefined && failure !== null && failure.count >= 3 && failure.key !== TARGET_SCOPED_FAILURE_KEY) {
+    const retryAt = failure.finishedAt + failureBackoffMs(spec.schedule);
+    // Scheduler launches when requestedAt >= retryAt; querying after retryAt - 1 finds the exact first eligible fire.
+    const backoffDeadline = nextScheduledFire(spec.schedule, retryAt - 1, dealHourSchedule) + runBudgetMs;
+    staleDeadline = Math.max(staleDeadline, backoffDeadline);
+  }
+  if (!active && now > staleDeadline)
     findings.push({ id: `stale:${job}:${outcome.runId}`, kind: "stale_outcome",
       detail: `${job}: no finished run for ${Math.floor((now - outcome.finishedAt) / 60_000)} minutes; scheduler stopped, stuck or backing off`,
       job, since: outcome.finishedAt, count: Math.floor((now - outcome.finishedAt) / 60_000) });
