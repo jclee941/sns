@@ -6,6 +6,7 @@ import type { DiscoverySkip } from "./discovery-skip-memory";
 import { FOLLOW_RECOVERY_BACKOFF, type FollowRecoveryDeferral } from "./follow-return-recovery-state";
 import type { FollowReturnEntry } from "./follow-returns-state";
 import type { FollowerSnapshotStore } from "./follower-snapshot";
+import type { FollowerScanPacingStore } from "./follower-scan-pacing";
 import type { NativeHistory } from "./native-history";
 import type { OwedSkip } from "./owed-skips";
 import type { ReciprocityAcknowledgement, ReciprocityComment } from "./reciprocity-comment";
@@ -165,6 +166,7 @@ export type RecoverySkip = {
 };
 export interface ReciprocityStore {
   readonly followerSnapshot?: FollowerSnapshotStore;
+  readonly followerScanPacing?: FollowerScanPacingStore;
   readonly accountQuality?: QualityCache;
   readonly read: () => Promise<ReciprocityJournal>;
   /** Attempt-bound recovery read scheduling, separate from immutable effect history and under the same account lock. */

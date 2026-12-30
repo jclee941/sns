@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createDiagnosticsCollector, MAX_FAILURE_LINES, nextJobOutcome, observeRunOutput, parseJobOutcome, readJobOutcome, saveJobOutcome } from "../../../src/runtime/job-outcomes";
+import { createDiagnosticsCollector, MAX_FAILURE_LINES, nextJobOutcome, observeRunOutput, parseJobOutcome, readJobOutcome, sanitizeDiagnostic, saveJobOutcome } from "../../../src/runtime/job-outcomes";
 import type { JobRunOutcome } from "../../../src/runtime/job-outcomes";
 import { startScheduler } from "../../../src/runtime/scheduler";
 import { createNativeApiReader } from "../../../src/engagement/native-api-read";
@@ -298,4 +298,24 @@ test("a failed run appends one sanitized line to the failures log, trimmed to th
     expect(lines[0]?.finishedAt).toBe(15);
     expect(lines.at(-1)?.finishedAt).toBe(10 + MAX_FAILURE_LINES + 4);
   } finally { await removeTempDir(directory); }
+});
+
+test("follower full-scan pacing diagnostics keep only allowlisted numeric and reason fields", () => {
+  expect(sanitizeDiagnostic({
+    event: "follower_full_scan_paced", retryAt: 1_800_001_800_000, consecutiveIncomplete: 2, reason: "deadline",
+    username: "private_actor", token: "secret",
+  })).toEqual({
+    event: "follower_full_scan_paced", retryAt: 1_800_001_800_000, consecutiveIncomplete: 2, reason: "deadline",
+  });
+  expect(sanitizeDiagnostic({
+    event: "follower_full_scan_deferred", retryAt: 1_800_001_800_000, consecutiveIncomplete: 1, reason: "incomplete",
+    extra: "dropped",
+  })).toEqual({
+    event: "follower_full_scan_deferred", retryAt: 1_800_001_800_000, consecutiveIncomplete: 1, reason: "incomplete",
+  });
+  expect(sanitizeDiagnostic({
+    event: "follower_full_scan_paced", retryAt: 1_800_001_800_000, consecutiveIncomplete: 1, reason: "unknown_reason",
+  })).toEqual({
+    event: "follower_full_scan_paced", retryAt: 1_800_001_800_000, consecutiveIncomplete: 1,
+  });
 });

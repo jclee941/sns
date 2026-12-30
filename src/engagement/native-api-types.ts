@@ -28,6 +28,8 @@ export type NativeApiOptions = {
   readonly onFollowRateLimit?: FollowRateLimitWriter;
   /** Admission deadline for cheap outer reply pages in a dedicated discovery run. */
   readonly replyContinuationBefore?: number;
+  /** Admission deadline for starting additional follower scan pages before job timeout. */
+  readonly followerScanBefore?: number;
   /** Cancellation closes only this factory's target and drains any admitted operation. */
   readonly signal?: AbortSignal;
 };
@@ -61,6 +63,7 @@ export interface NativeApiContext {
   readonly followRetryAt?: number;
   readonly onFollowRateLimit?: FollowRateLimitWriter;
   readonly replyContinuationBefore?: number;
+  readonly followerScanBefore?: number;
   /** In-memory dispatch markers, not a journal. Add before the lazy subscription/POST starts. */
   readonly uncertain: Set<string>;
 }

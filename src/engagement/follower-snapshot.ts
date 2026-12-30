@@ -63,7 +63,8 @@ function preserveFollowerSnapshot(old: FollowerSnapshot | undefined, next: Follo
     return;
   }
   const previous = new Map((old?.members ?? []).map(e => [e.id, e]));
-  if (old?.members.some(e => !next.members.some(n => n.id === e.id))) return invalid();
+  const nextIds = new Set(next.members.map(n => n.id));
+  if (old?.members.some(e => !nextIds.has(e.id))) return invalid();
   for (const row of next.members) {
     const prior = previous.get(row.id);
     if (!prior) {

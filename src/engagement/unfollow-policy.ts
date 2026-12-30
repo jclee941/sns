@@ -5,6 +5,7 @@ import { staleAutomationFollows, UNFOLLOW_LIMITS, type UnfollowCandidate } from 
 import { webhookChanges } from "../integrations/threads-webhook";
 import { createThreadsWebhookInbox } from "../integrations/threads-webhook-inbox";
 import type { FollowerSnapshot } from "./follower-snapshot";
+import { createUnfollowJournalIndex } from "./unfollow-index";
 
 export type IncomingInteraction = { readonly username: string; readonly at: number };
 export type RankedUnfollow = {
@@ -52,31 +53,58 @@ export function rankUnfollows(journal: ReciprocityJournal, context: {
   readonly now: number; readonly holdUntil: number;
   readonly snapshot?: FollowerSnapshot;
 }, quality: readonly QualityCacheEntry[] = [], inbox: readonly IncomingInteraction[] = []): readonly RankedUnfollow[] {
-  const back = backDeleteCandidates(journal, context);
+  const index = createUnfollowJournalIndex(journal);
+  const back = backDeleteCandidates(journal, context, index);
+  const backIds = new Set(back.map(b => b.id));
+  const snapshotMemberIds = new Set(context.snapshot?.members.map(member => member.id) ?? []);
   // A known former/current follower cannot fall through to the single-read non-returner route.
-  const targets = [...back, ...staleAutomationFollows(journal, context).filter(e => !back.some(b => b.id === e.id) &&
-    !context.snapshot?.members.some(member => member.id === e.id))];
+  const targets = [...back, ...staleAutomationFollows(journal, context, index)
+    .filter(e => !backIds.has(e.id) && !snapshotMemberIds.has(e.id))];
+  const qualityByAuthor = new Map<string, QualityCacheEntry>();
+  for (const e of quality) {
+    if (!qualityByAuthor.has(e.authorId) && e.assessedAt <= context.now && e.assessedAt + QUALITY_TTL[e.verdict] > context.now) {
+      qualityByAuthor.set(e.authorId, e);
+    }
+  }
+  const inboxByName = new Map<string, number>();
+  for (const e of inbox) {
+    const prior = inboxByName.get(e.username);
+    if (prior === undefined || e.at > prior) inboxByName.set(e.username, e.at);
+  }
   const latest = journal.unfollows?.at(-1)?.attemptedAt;
+  const recentUnfollows = journal.unfollows?.filter(e => e.attemptedAt > context.now - UNFOLLOW_LIMITS.minimumAge) ?? [];
+  const dailyCapReached = recentUnfollows.length >= UNFOLLOW_LIMITS.daily;
+  const dailyCapResetAt = dailyCapReached
+    ? recentUnfollows.reduce((min, e) => Math.min(min, e.attemptedAt), Infinity) + UNFOLLOW_LIMITS.minimumAge
+    : 0;
   return targets.map(target => {
     const backDelete = "origin" in target && target.origin === "back-delete";
-    const cached = quality.find(e => e.authorId === target.id && e.assessedAt <= context.now &&
-      e.assessedAt + QUALITY_TTL[e.verdict] > context.now);
-    const verdict = cached?.verdict ?? "unknown", activity = engagementTimes(journal, target, inbox);
+    const verdict = qualityByAuthor.get(target.id)?.verdict ?? "unknown";
+    const incoming = Math.max(index.incomingTime(target.id, target.username), inboxByName.get(target.username) ?? 0);
+    const own = index.ownTime(target.id, target.username);
     const minimum = verdict === "likely_automated" ? UNFOLLOW_LIMITS.automatedAge : UNFOLLOW_LIMITS.humanAge;
     let eligibleAt = Math.max(backDelete ? target.disappearedAt + UNFOLLOW_LIMITS.disappearanceGrace : target.followedAt + minimum,
-      activity.own ? activity.own + UNFOLLOW_LIMITS.ownEngagementGrace : 0,
-      activity.incoming ? activity.incoming + UNFOLLOW_LIMITS.incomingGrace : 0,
+      own ? own + UNFOLLOW_LIMITS.ownEngagementGrace : 0,
+      incoming ? incoming + UNFOLLOW_LIMITS.incomingGrace : 0,
       latest === undefined ? 0 : latest + UNFOLLOW_LIMITS.minimumSpacing);
     const reasons: string[] = [];
-    if (activity.incoming && context.now < activity.incoming + UNFOLLOW_LIMITS.incomingGrace) reasons.push("recent_incoming_interaction");
-    if (activity.own && context.now < activity.own + UNFOLLOW_LIMITS.ownEngagementGrace) reasons.push("recent_own_engagement");
+    if (incoming && context.now < incoming + UNFOLLOW_LIMITS.incomingGrace) reasons.push("recent_incoming_interaction");
+    if (own && context.now < own + UNFOLLOW_LIMITS.ownEngagementGrace) reasons.push("recent_own_engagement");
     if (!backDelete && context.now < target.followedAt + minimum) reasons.push(`${verdict}_follow_age`);
     if (backDelete) {
-      const first = journal.unfollowObservations?.find(p => p.targetId === target.id && p.targetUsername === target.username &&
+      const obs = index.observationsFor(target.id);
+      let maxResetAt: number | undefined;
+      if (obs) {
+        for (const later of obs) {
+          if (later.relation.followedBy || !later.relation.following || later.relation.outgoingRequest) {
+            if (maxResetAt === undefined || later.observedAt > maxResetAt) maxResetAt = later.observedAt;
+          }
+        }
+      }
+      const first = obs?.find(p => p.targetUsername === target.username &&
         p.observedAt >= target.disappearedAt && p.observedAt > target.followedByAt && p.relation.following &&
         !p.relation.followedBy && !p.relation.outgoingRequest &&
-        !journal.unfollowObservations?.some(later => later.targetId === p.targetId && later.observedAt > p.observedAt &&
-          (later.relation.followedBy || !later.relation.following || later.relation.outgoingRequest)));
+        (maxResetAt === undefined || p.observedAt >= maxResetAt));
       if (!first) reasons.push("first_relationship_confirmation_required");
       else {
         eligibleAt = Math.max(eligibleAt, first.observedAt + BACK_DELETE_OBSERVATION_GAP);
@@ -86,10 +114,9 @@ export function rankUnfollows(journal: ReciprocityJournal, context: {
       if (context.now < target.disappearedAt + UNFOLLOW_LIMITS.disappearanceGrace) reasons.push("disappearance_grace");
     } else reasons.push("fresh_relationship_confirmation_required");
     if (latest !== undefined && context.now < latest + UNFOLLOW_LIMITS.minimumSpacing) reasons.push("minimum_spacing");
-    if ((journal.unfollows?.filter(e => e.attemptedAt > context.now - UNFOLLOW_LIMITS.minimumAge).length ?? 0) >= UNFOLLOW_LIMITS.daily) {
+    if (dailyCapReached) {
       reasons.push("daily_cap");
-      eligibleAt = Math.max(eligibleAt, Math.min(...journal.unfollows!.filter(e => e.attemptedAt > context.now - UNFOLLOW_LIMITS.minimumAge)
-        .map(e => e.attemptedAt)) + UNFOLLOW_LIMITS.minimumAge);
+      eligibleAt = Math.max(eligibleAt, dailyCapResetAt);
     }
     return { target, kind: backDelete ? "back-delete" as const : "non-returner" as const,
       quality: verdict, eligibleAt, reasons, ready: eligibleAt <= context.now };

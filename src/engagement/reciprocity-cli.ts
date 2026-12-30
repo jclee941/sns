@@ -45,8 +45,10 @@ import { lockAccountWithin, runStaleUnfollows, UNFOLLOW_LOCK_WAIT_MS } from "./u
 import { unfollowEnabled } from "./native-unfollow-contract";
 import { recordFollowerSnapshot } from "./follower-snapshot";
 import type { FollowerSnapshot } from "./follower-snapshot";
+import { followerScanPacingActive, nextFollowerScanPacing, type FollowerScanPacingReason } from "./follower-scan-pacing";
 import { rankUnfollows, readUnfollowInbox } from "./unfollow-policy";
-import { FULL_FOLLOWER_SCAN_INTERVAL_MS, fullFollowerScanDue } from "./unfollow-planning";
+import { FAST_TICK_UNFOLLOW_PROBE_MS, FOLLOWER_SCAN_DEADLINE_MARGIN_MS, FULL_FOLLOWER_SCAN_INTERVAL_MS,
+  fullFollowerScanDue, MAX_UNFOLLOW_PROBE_MS } from "./unfollow-planning";
 import { runUnfollowPlanCli } from "./unfollow-cli";
 import { rankQualityCandidates } from "./account-quality";
 
@@ -485,6 +487,11 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
       const replyContinuationBefore = invitationDeadline !== undefined && invitationFirst && values["discovery-only"] &&
         values.execute && values.expect === undefined && accountBinding.persona === "eunji"
         ? invitationDeadline - INVITATION_SETTLEMENT_MARGIN_MS : undefined;
+      const inheritedFollowers = process.env["SNS_FOLLOWERS_DEADLINE_AT"];
+      const followersDeadline = inheritedFollowers !== undefined && /^[1-9]\d*$/.test(inheritedFollowers) &&
+        Number.isSafeInteger(Number(inheritedFollowers)) ? Number(inheritedFollowers) : undefined;
+      const followerScanBefore = followersDeadline !== undefined && followersOnly && values.execute
+        ? followersDeadline - FOLLOWER_SCAN_DEADLINE_MARGIN_MS : undefined;
       let browser: ThreadsBrowser;
       let originalPost: OriginalPostReader | undefined;
       if (nativeApiSelected) {
@@ -507,6 +514,7 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
           expectedUsername: owner, expectedBrowserId: webId, dataDir, now: ports.now, signal,
           followRetryAt: followHold(env),
           ...(replyContinuationBefore === undefined ? {} : { replyContinuationBefore }),
+          ...(followerScanBefore === undefined ? {} : { followerScanBefore }),
           cdpUrl: process.env["SNS_CDP_URL"] ?? "http://127.0.0.1:9222",
           loaderPath: resolveOmowrightLoader(),
           ...(values.execute ? { onRateLimit: webRateLimitWriter(ports), onFollowRateLimit: followRateLimitWriter(ports) } : {}),
@@ -636,18 +644,28 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
         const priorSnapshot = followersOnly && nativeApiSelected && unfollowEnabled(env)
           ? await store.followerSnapshot?.read()
           : undefined;
+        const priorScanPacing = followersOnly && nativeApiSelected && unfollowEnabled(env)
+          ? await store.followerScanPacing?.read()
+          : undefined;
         const fullFollowerScan = followersOnly && nativeApiSelected && unfollowEnabled(env)
-          ? fullFollowerScanDue(priorSnapshot, ports.now(), unfollowHoldUntil(env))
+          ? fullFollowerScanDue(priorSnapshot, ports.now(), unfollowHoldUntil(env), priorScanPacing)
           : false;
-        const inheritedFollowers = process.env["SNS_FOLLOWERS_DEADLINE_AT"];
-        const followersDeadline = inheritedFollowers !== undefined && /^[1-9]\d*$/.test(inheritedFollowers) &&
-          Number.isSafeInteger(Number(inheritedFollowers)) ? Number(inheritedFollowers) : undefined;
+        if (followersOnly && nativeApiSelected && unfollowEnabled(env) && !fullFollowerScan &&
+          followerScanPacingActive(priorScanPacing, ports.now())) {
+          console.error(JSON.stringify({
+            event: "follower_full_scan_deferred",
+            retryAt: priorScanPacing!.retryAt,
+            consecutiveIncomplete: priorScanPacing!.consecutiveIncomplete,
+            reason: priorScanPacing!.reason,
+          }));
+        }
         let afterFollowerScan: BrowserReciprocityPorts["afterFollowerScan"];
         let unfollowPassRan = false;
-        let runUnfollowPass: ((snapshot: FollowerSnapshot) => Promise<BrowserBlocked | undefined>) | undefined;
+        let fullScanCompleted = false;
+        let runUnfollowPass: ((snapshot: FollowerSnapshot, fastTick: boolean) => Promise<BrowserBlocked | undefined>) | undefined;
         if (followersOnly && nativeApiSelected && observerWebId !== undefined) {
           const unfollowOwner = { persona: accountBinding.persona, ownerId: observerWebId, ownerUsername: owner };
-          runUnfollowPass = async (snapshot: FollowerSnapshot): Promise<BrowserBlocked | undefined> => {
+          runUnfollowPass = async (snapshot: FollowerSnapshot, fastTick: boolean): Promise<BrowserBlocked | undefined> => {
             if (!values.execute) return undefined;
             unfollowPassRan = true;
             const inbox = await readUnfollowInbox(ports.dataDir, env["THREADS_APP_ID"], owner, ports.now());
@@ -655,6 +673,7 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
               const unfollows = await runStaleUnfollows(unfollowOwner, { store, browser, now: ports.now, inbox, snapshot,
                 holdUntil: async () => unfollowHoldUntil(await ports.environment()),
                 lockWaitMs: UNFOLLOW_LOCK_WAIT_MS,
+                probeBudgetMs: fastTick ? FAST_TICK_UNFOLLOW_PROBE_MS : MAX_UNFOLLOW_PROBE_MS,
                 ...(ports.sleep === undefined ? {} : { sleep: ports.sleep }),
                 ...(followersDeadline === undefined ? {} : { deadlineAt: followersDeadline }) });
               console.error(JSON.stringify({ event: "unfollow_execution", ...unfollows }));
@@ -679,14 +698,18 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
             const prior = await store.followerSnapshot.read();
             const snapshot = recordFollowerSnapshot(prior, scan, { ...unfollowOwner, now: observedAt });
             if (!snapshot) return undefined;
-            if (snapshot !== prior) {
+            if (snapshot !== prior || priorScanPacing !== undefined) {
               if (!await lockAccountWithin(store, {
                 waitMs: UNFOLLOW_LOCK_WAIT_MS, now: ports.now, deadlineAt: followersDeadline,
                 marginMs: 30_000, sleep: ports.sleep,
               })) return { status: "blocked", reason: "missing_data", detail: "unfollow_snapshot_busy" };
-              try { await store.followerSnapshot.save(snapshot); } finally { await store.unlock(); }
+              try {
+                if (snapshot !== prior) await store.followerSnapshot.save(snapshot);
+                if (priorScanPacing !== undefined && store.followerScanPacing) await store.followerScanPacing.save(null);
+              } finally { await store.unlock(); }
             }
-            return runUnfollowPass!(snapshot);
+            fullScanCompleted = true;
+            return runUnfollowPass!(snapshot, false);
           };
         }
         // Only the exchange job inherits this one. It stops new phase admission EXCHANGE_LOCK_ADMISSION_MS after lock
@@ -702,6 +725,7 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
           ? await runCommenterReturns(selection, browserPorts)
           : followersOnly
             ? await runFollowerOnly(selection, { ...browserPorts, followerDrain: fullFollowerScan,
+              ...(followersDeadline === undefined ? {} : { followersDeadlineAt: followersDeadline }),
               ...(afterFollowerScan ? { afterFollowerScan } : {}) })
           : reactorsOnly
             ? await runReactorReturns(selection, browserPorts)
@@ -709,6 +733,38 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
             ? await runInvitationFirst({ ...discovery,
               ...(invitationDeadline === undefined ? {} : { deadlineAt: invitationDeadline }) }, browserPorts, !values["discovery-only"])
             : await runBrowserReciprocity(discovery, browserPorts);
+        // Pace retries after an incomplete full scan so subsequent 15-min ticks keep doing fast 3-page follow-backs.
+        const scanPacingReason: FollowerScanPacingReason | undefined = (() => {
+          if (!followersOnly || !nativeApiSelected || !values.execute || !fullFollowerScan || fullScanCompleted) return undefined;
+          if (result.value.stopReason === "deadline") return "deadline";
+          const summary = "followers" in result.value ? result.value.followers : undefined;
+          if (summary !== undefined) {
+            if (summary.malformed > 0) return "malformed";
+            if (!summary.complete) return "incomplete";
+            return undefined;
+          }
+          if (result.code !== 0 && result.value.status === "blocked" && "reason" in result.value &&
+            result.value.reason !== "identity_mismatch" && result.value.reason !== "rate_limit" &&
+            !("detail" in result.value && typeof result.value.detail === "string" && result.value.detail.startsWith("unfollow_"))) {
+            return "blocked";
+          }
+          return undefined;
+        })();
+        if (scanPacingReason !== undefined && store.followerScanPacing) {
+          const nextPacing = nextFollowerScanPacing(priorScanPacing, ports.now(), scanPacingReason);
+          if (await lockAccountWithin(store, {
+            waitMs: Math.min(UNFOLLOW_LOCK_WAIT_MS, 5_000), now: ports.now, deadlineAt: followersDeadline,
+            marginMs: 10_000, sleep: ports.sleep,
+          })) {
+            try { await store.followerScanPacing.save(nextPacing); } finally { await store.unlock(); }
+            console.error(JSON.stringify({
+              event: "follower_full_scan_paced",
+              retryAt: nextPacing.retryAt,
+              consecutiveIncomplete: nextPacing.consecutiveIncomplete,
+              reason: nextPacing.reason,
+            }));
+          }
+        }
         // Fast 15-min follower ticks reuse the fresh (<72 min) complete snapshot when no hold applies.
         const fastTickNow = ports.now();
         const resultStatus = result.value.status;
@@ -720,13 +776,14 @@ async function reciprocityCommand(args: readonly string[], ports: ReciprocityCli
             resultStatus === "follow_back_recorded" ||
             (resultStatus === "deferred" && "reason" in result.value && result.value.reason === "target_pending")
           ) &&
+          result.value.stopReason !== "deadline" &&
           priorSnapshot !== undefined &&
           priorSnapshot.ownerId === observerWebId &&
           fastTickNow >= priorSnapshot.observedAt &&
           fastTickNow - priorSnapshot.observedAt < FULL_FOLLOWER_SCAN_INTERVAL_MS &&
           unfollowHoldUntil(await ports.environment()) <= fastTickNow
         ) {
-          const stopped = await runUnfollowPass(priorSnapshot);
+          const stopped = await runUnfollowPass(priorSnapshot, true);
           if (stopped !== undefined) result = { code: 1, value: stopped };
         }
         output(result.value);

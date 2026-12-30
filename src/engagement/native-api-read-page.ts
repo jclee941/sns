@@ -22,6 +22,10 @@ export type NativeReadInput = NativeApiPageInput & {
   readonly completeChildren?: boolean;
   /** Extra outer pages are only useful if they do not require more inner expansion requests. */
   readonly cheapReplyContinuation?: true;
+  /** Cursor pages after page 0 reuse the verified owner document without full re-navigation. */
+  readonly followerContinuation?: true;
+  /** Document `performance.timeOrigin` from the verified initial followers page; mismatch triggers re-navigation. */
+  readonly expectedEpoch?: number;
   readonly replyPrior?: readonly ReplyIdentity[];
   /** Positive reconciliation only; omitted foreign unavailable replies never prove dispatch absence. */
   readonly positiveReply?: true;
@@ -44,6 +48,8 @@ export type NativeReadValue = {
   readonly childrenComplete: boolean;
   readonly replyIdentities?: readonly ReplyIdentity[];
   readonly replyExpansions?: number;
+  /** Verified owner-profile document `performance.timeOrigin` for same-document follower pagination. */
+  readonly documentEpoch?: number;
 };
 type ReplyIdentity = { readonly id: string; readonly mediaId: string; readonly providerId: string;
   readonly code: string; readonly authorId: string; readonly username: string };
@@ -187,7 +193,8 @@ export async function readNativeApiPage(input: NativeReadInput): Promise<NativeR
   });
   let waitEntered = false, waitElapsedMs = 0;
   const identity = (final = false): NativeReadFailure | null => {
-    if (document !== entryDocument || performance.timeOrigin !== entryEpoch) return navigationFailure(true);
+    if (document !== entryDocument || performance.timeOrigin !== entryEpoch ||
+      (input.expectedEpoch !== undefined && entryEpoch !== input.expectedEpoch)) return navigationFailure(true);
     const ownProfileRedirect = location.origin === "https://www.threads.com" &&
       location.pathname.replace(/\/$/, "") === `/@${input.account.username}` &&
       /^\/@([a-z0-9._]{1,30})\/post\/[A-Za-z0-9_-]{1,11}$/.exec(input.path)?.[1] === input.account.username;
@@ -415,7 +422,9 @@ export async function readNativeApiPage(input: NativeReadInput): Promise<NativeR
       try { visit(JSON.parse(script.textContent ?? "")); } catch (error) { if (!(error instanceof SyntaxError)) throw error; }
     }
   };
-  scan();
+  const skipSsrScan = input.mode === "followers" && input.followerContinuation === true &&
+    input.expectedEpoch !== undefined && entryEpoch === input.expectedEpoch;
+  if (!skipSsrScan) scan();
   const postMode = ["post", "upward", "menu", "replies"].includes(input.mode);
   const requestedCode = input.path.slice(input.path.lastIndexOf("/") + 1);
   let rawCandidates = 0, parsedCandidates = 0;
@@ -912,7 +921,7 @@ export async function readNativeApiPage(input: NativeReadInput): Promise<NativeR
     if (!feed) return fail("followers_connection");
     const members = feed.edges.map(edge => person(field(edge, "node")));
     return ok({ ...value, members: members.filter((p): p is WebPerson => p !== null),
-      malformed: members.filter(p => p === null).length, more: feed.more, after: feed.after });
+      malformed: members.filter(p => p === null).length, more: feed.more, after: feed.after, documentEpoch: entryEpoch });
   }
   if (input.mode === "menu") {
     const media = data.media, info = field(media, "text_post_app_info"), share = field(info, "share_info");

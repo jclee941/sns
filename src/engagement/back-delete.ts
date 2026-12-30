@@ -1,12 +1,11 @@
 import type { ReciprocityJournal } from "./reciprocity-journal";
-import { unresolvedTarget } from "./reciprocity-unresolved";
 import { ReciprocityStateError } from "./reciprocity-state-error";
 import { assertNativeAvailable, nativeProviderHolds } from "./native-history";
-import { quarantinedFollowTarget, quarantinedTarget } from "./reciprocity-quarantine";
 import { relationshipProof, sameRelationship, type RelationshipProof } from "./relationship-proof";
 import { isDeepStrictEqual } from "node:util";
 import { UNFOLLOW_LIMITS } from "./unfollow-planning";
 import type { FollowerSnapshot } from "./follower-snapshot";
+import { createUnfollowJournalIndex, type UnfollowJournalIndex } from "./unfollow-index";
 
 export const BACK_DELETE_OBSERVATION_GAP = 6 * 60 * 60_000;
 type FollowReference = {
@@ -54,7 +53,11 @@ type BackDeleteContext = {
   readonly now: number; readonly holdUntil: number;
 };
 /** Latest confirmed automation follow per target ID/username eligible for back-delete verification. */
-export function eligibleConfirmedFollows(journal: ReciprocityJournal, context: BackDeleteContext): readonly FollowReference[] {
+export function eligibleConfirmedFollows(
+  journal: ReciprocityJournal,
+  context: BackDeleteContext,
+  index: UnfollowJournalIndex = createUnfollowJournalIndex(journal),
+): readonly FollowReference[] {
   const holds = nativeProviderHolds(journal, { web: 0, graph: 0 });
   if (context.persona !== "eunji" || Math.max(context.holdUntil, holds.web, holds.graph) > context.now ||
     context.now < journal.updatedAt || journal.nativeExchange &&
@@ -66,62 +69,70 @@ export function eligibleConfirmedFollows(journal: ReciprocityJournal, context: B
     if (seen.has(target.id) || seen.has(`@${target.username}`)) continue;
     seen.add(target.id).add(`@${target.username}`);
     if (target.followedAt > context.now ||
-      unresolvedTarget(journal, { targetUsername: target.username, targetWebId: target.id }) ||
-      journal.unfollows?.some(e => e.targetId === target.id || e.targetUsername === target.username) ||
-      journal.unfollowObservations?.some(e => e.targetId === target.id && e.observedAt >= target.followedAt &&
-        (!e.relation.following || e.relation.outgoingRequest)) ||
-      journal.entries.some(e => (e.targetWebId === target.id || e.targetUsername === target.username) &&
-        (e.status === "intent" || e.status === "uncertain")) ||
-      journal.followReturns?.some(e => (e.targetId === target.id || e.targetUsername === target.username) &&
-        (e.status !== "succeeded" || e.action === "requested")) ||
-      quarantinedTarget(journal, { targetUsername: target.username }) ||
-      quarantinedFollowTarget(journal, { targetId: target.id, targetUsername: target.username }) ||
-      journal.nativeExchange?.legacyIsolations?.some(e => e.actor === target.username) ||
-      journal.nativeExchange?.actions.some(e => ["intent", "armed", "unknown"].includes(e.status) &&
-        journal.nativeExchange?.events.some(event => event.id === e.eventId &&
-          (event.actorId === target.id || event.actor === target.username)))) continue;
+      index.hasUnresolvedActor(target.id, target.username) ||
+      index.hasUnfollow(target.id, target.username) ||
+      index.hasNonFollowingObservationAtOrAfter(target.id, target.followedAt) ||
+      index.hasOpenEntry(target.id, target.username) ||
+      index.hasNonDoneFollowReturn(target.id, target.username) ||
+      index.isQuarantined(target.username) ||
+      index.isFollowQuarantined({ targetId: target.id, targetUsername: target.username }) ||
+      index.hasNativeLegacyIsolation(target.username) ||
+      index.hasNativeOpenAction(target.id, target.username)) continue;
     eligible.push(target);
   }
   return eligible.sort((a, b) => a.followedAt - b.followedAt);
 }
-export function reciprocalFollows(journal: ReciprocityJournal, context: BackDeleteContext):
-  readonly (FollowReference & { readonly origin: "back-delete"; readonly followedByAt: number })[] {
-  return eligibleConfirmedFollows(journal, context).flatMap(target => {
-    const times = followedByTimes(journal, target).filter(t => t <= context.now);
-    return times.length ? [{ ...target, origin: "back-delete" as const, followedByAt: Math.max(...times) }] : [];
+export function reciprocalFollows(
+  journal: ReciprocityJournal,
+  context: BackDeleteContext,
+  index: UnfollowJournalIndex = createUnfollowJournalIndex(journal),
+): readonly (FollowReference & { readonly origin: "back-delete"; readonly followedByAt: number })[] {
+  return eligibleConfirmedFollows(journal, context, index).flatMap(target => {
+    const followedByAt = index.maxFollowedBy(target.id, target.username, context.now);
+    return followedByAt !== undefined ? [{ ...target, origin: "back-delete" as const, followedByAt }] : [];
   });
 }
-function earliestActiveMissing(journal: ReciprocityJournal, ownerId: string,
+function earliestActiveMissing(
+  index: UnfollowJournalIndex,
+  ownerId: string,
   target: { readonly id: string; readonly username: string; readonly followedAt: number },
-  followedByAt: number): number | undefined {
-  const obs = journal.unfollowObservations ?? [];
-  return obs.find(e => e.ownerId === ownerId && e.targetId === target.id && e.targetUsername === target.username &&
+  followedByAt: number,
+): number | undefined {
+  const obs = index.observationsFor(target.id);
+  if (!obs) return undefined;
+  let maxResetAt: number | undefined;
+  for (const later of obs) {
+    if (later.ownerId === ownerId && (later.relation.followedBy || !later.relation.following || later.relation.outgoingRequest)) {
+      if (maxResetAt === undefined || later.observedAt > maxResetAt) maxResetAt = later.observedAt;
+    }
+  }
+  return obs.find(e => e.ownerId === ownerId && e.targetUsername === target.username &&
     e.observedAt > followedByAt && e.observedAt >= target.followedAt &&
     e.relation.following && !e.relation.followedBy && !e.relation.outgoingRequest &&
-    !obs.some(later => later.ownerId === ownerId && later.targetId === target.id && later.observedAt > e.observedAt &&
-      (later.relation.followedBy || !later.relation.following || later.relation.outgoingRequest)))?.observedAt;
+    (maxResetAt === undefined || e.observedAt >= maxResetAt))?.observedAt;
 }
-export function backDeleteCandidates(journal: ReciprocityJournal, context: BackDeleteContext & {
-  readonly snapshot?: FollowerSnapshot;
-}): readonly BackDeleteCandidate[] {
+export function backDeleteCandidates(
+  journal: ReciprocityJournal,
+  context: BackDeleteContext & { readonly snapshot?: FollowerSnapshot },
+  index: UnfollowJournalIndex = createUnfollowJournalIndex(journal),
+): readonly BackDeleteCandidate[] {
   const snapshot = context.snapshot;
   // Snapshots written under an older handle stay valid; the stable web ID binds ownership.
   if (!snapshot || snapshot.ownerId !== context.ownerId || snapshot.observedAt > context.now) return [];
   const members = new Map(snapshot.members.map(e => [e.id, e]));
-  return eligibleConfirmedFollows(journal, context).flatMap((target): BackDeleteCandidate[] => {
+  return eligibleConfirmedFollows(journal, context, index).flatMap((target): BackDeleteCandidate[] => {
     const member = members.get(target.id);
     if (member && member.disappearedAt === undefined) return [];
-    const journalTimes = followedByTimes(journal, target).filter(t => t <= context.now);
-    if (journalTimes.length > 0) {
-      const followedByAt = Math.max(...journalTimes);
+    const followedByAt = index.maxFollowedBy(target.id, target.username, context.now);
+    if (followedByAt !== undefined) {
       if (member?.disappearedAt !== undefined) {
         const disappearedAt = followedByAt > member.disappearedAt
-          ? earliestActiveMissing(journal, context.ownerId, target, followedByAt) ?? context.now
+          ? earliestActiveMissing(index, context.ownerId, target, followedByAt) ?? context.now
           : member.disappearedAt;
         return [{ ...target, origin: "back-delete", followedByAt, disappearedAt }];
       }
       if (snapshot.observedAt > followedByAt) {
-        const disappearedAt = earliestActiveMissing(journal, context.ownerId, target, followedByAt) ?? snapshot.observedAt;
+        const disappearedAt = earliestActiveMissing(index, context.ownerId, target, followedByAt) ?? snapshot.observedAt;
         return [{ ...target, origin: "back-delete", followedByAt, disappearedAt }];
       }
       return [];

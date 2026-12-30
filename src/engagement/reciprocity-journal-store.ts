@@ -8,6 +8,7 @@ import { createQualityCache } from "./account-quality";
 import { parseDiscoverySkips, readDiscoverySkipFile, writeDiscoverySkipFile } from "./discovery-skip-memory";
 import { parseFollowRecovery, readFollowRecoveryFile, writeFollowRecoveryFile } from "./follow-return-recovery-state";
 import { createFollowerSnapshotFile } from "./follower-snapshot";
+import { createFollowerScanPacingFile, parseFollowerScanPacing } from "./follower-scan-pacing";
 import { NativeHistoryError } from "./native-history";
 import { parseOwedSkips, readOwedSkipFile, writeOwedSkipFile } from "./owed-skips";
 import {
@@ -48,6 +49,7 @@ export function createReciprocityStore(
   const recoveryPath = path.replace(/\.json$/, "-follow-recovery.json");
   const recoverySkipPath = path.replace(/\.json$/, "-recovery-skips.json");
   const followerSnapshot = createFollowerSnapshotFile(path.replace(/\.json$/, "-follower-snapshot.json"), accountId);
+  const followerScanPacing = createFollowerScanPacingFile(path.replace(/\.json$/, "-follower-scan-pacing.json"), accountId);
   let held: (() => Promise<void>) | null = null, writing = false, healthy = true;
   const read = async (): Promise<ReciprocityJournal> =>
     await readJournalFile(dataDir, accountId, namespace) ?? { version: 1, accountId, updatedAt: 0, entries: [] };
@@ -89,6 +91,17 @@ export function createReciprocityStore(
     followerSnapshot: {
       read: followerSnapshot.read,
       save: snapshot => guardedSidecarWrite(() => followerSnapshot.save(snapshot)),
+    },
+    followerScanPacing: {
+      read: followerScanPacing.read,
+      async save(pacing) {
+        if (!held) throw new ReciprocityStateError("lock_required");
+        if (writing) throw new ReciprocityStateError("busy");
+        if (!healthy) throw new ReciprocityStateError("io");
+        const parsed = parseFollowerScanPacing({ version: 1, accountId, pacing }, accountId);
+        if (parsed === undefined) throw new ReciprocityStateError("invalid_input");
+        await guardedSidecarWrite(() => followerScanPacing.save(parsed));
+      },
     },
     accountQuality: createQualityCache(path.replace(/\.json$/, "-account-quality.json"), accountId),
     followReturnRecovery: validatedSidecar(

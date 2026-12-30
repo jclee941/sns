@@ -31,6 +31,22 @@ export function parseUnfollowSkips(value: unknown, accountId: string): readonly 
   return result;
 }
 
+export function indexUnfollowSkips(entries: readonly UnfollowSkip[]): ReadonlyMap<string, UnfollowSkip> {
+  return new Map(entries.map(skip => [skip.targetId, skip]));
+}
+
+export function isRememberedUnfollowSkip(
+  index: ReadonlyMap<string, UnfollowSkip>,
+  targetId: string,
+  now: number,
+  reasons?: readonly UnfollowSkipReason[],
+): boolean {
+  const skip = index.get(targetId);
+  return skip !== undefined &&
+    (reasons === undefined || reasons.includes(skip.reason)) &&
+    now >= skip.skippedAt && now - skip.skippedAt < TTL[skip.reason];
+}
+
 export function rememberedUnfollowSkip(entries: readonly UnfollowSkip[], targetId: string, now: number,
   reasons?: readonly UnfollowSkipReason[]): boolean {
   return entries.some(skip => skip.targetId === targetId &&

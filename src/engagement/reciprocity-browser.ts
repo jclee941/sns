@@ -26,6 +26,8 @@ export interface BrowserReciprocityPorts {
   readonly observerWebId?: string;
   /** Read the whole follower list; only unfollow evaluation needs it. Absent means newest pages only. */
   readonly followerDrain?: boolean;
+  /** Inherited followers job deadline (`SNS_FOLLOWERS_DEADLINE_AT`): bounds follower scan and follow-back loops before SIGTERM. */
+  readonly followersDeadlineAt?: number;
   /** The dedicated follower job reuses this exact complete scan for snapshot diffs. */
   readonly afterFollowerScan?: (scan: import("./browser").FollowerScan, observedAt: number) => Promise<import("./browser").BrowserBlocked | undefined>;
   /** The dedicated incoming worker owns comment likes and replies when selected by the shared operator. */
