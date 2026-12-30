@@ -1,5 +1,5 @@
 // One scheduler owns each job. These receipts are observations, never permission to replay a job.
-import { mkdir, open, readFile } from "node:fs/promises";
+import { mkdir, open, readFile, unlink } from "node:fs/promises";
 import { writeFileAtomic } from "../config/atomic-file";
 import { join } from "node:path";
 import { acquireFileLock, flockFd } from "../config/file-lock";
@@ -273,6 +273,49 @@ export async function saveJobOutcome(directory: string, outcome: JobRunOutcome):
   await writeFileAtomic(path, [...kept, failureLine(outcome)].slice(-MAX_FAILURE_LINES).join("\n") + "\n", {
     sync: "file+dir", syncDirectory: directory, mapOpenError: mapOutcomeOpenError,
   });
+}
+
+export interface UnadmittedTurn {
+  readonly version: 1;
+  readonly job: string;
+  readonly requestedAt: number;
+  readonly abandonedAt: number;
+}
+export function parseUnadmittedTurn(value: unknown, expectedJob?: string): UnadmittedTurn {
+  if (!record(value) || Object.keys(value).length !== 4 || value["version"] !== 1 ||
+    typeof value["job"] !== "string" || !/^[a-z][a-z-]*$/.test(value["job"]) ||
+    expectedJob !== undefined && value["job"] !== expectedJob ||
+    !safeInteger(value["requestedAt"]) || value["requestedAt"] < 0 ||
+    !safeInteger(value["abandonedAt"]) || value["abandonedAt"] < value["requestedAt"])
+    throw new Error("invalid_unadmitted_turn");
+  return value as unknown as UnadmittedTurn;
+}
+export async function saveUnadmittedTurn(directory: string, turn: Omit<UnadmittedTurn, "version">): Promise<void> {
+  const value = parseUnadmittedTurn({ ...turn, version: 1 });
+  await mkdir(directory, { recursive: true, mode: 0o700 }).catch((error: unknown) => { throw mapOutcomeOpenError(error); });
+  await writeFileAtomic(join(directory, `${value.job}.unadmitted.json`), JSON.stringify(value) + "\n", {
+    sync: "file+dir", syncDirectory: directory, mapOpenError: mapOutcomeOpenError,
+  });
+}
+/** Consume-once read of a prior `shutdown_unadmitted` handoff: unlinks and syncs the directory before returning so
+ * a crash or read-only directory can never loop a startup resume. Returns null when absent. */
+export async function consumeUnadmittedTurn(directory: string, job: string): Promise<UnadmittedTurn | null> {
+  if (!/^[a-z][a-z-]*$/.test(job)) throw new Error("invalid_job");
+  const path = join(directory, `${job}.unadmitted.json`);
+  let text: string;
+  try { text = await readFile(path, "utf8"); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw mapOutcomeOpenError(error);
+  }
+  try { await unlink(path); }
+  catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
+    throw mapOutcomeOpenError(error);
+  }
+  const dir = await open(directory, "r");
+  try { await dir.sync(); } finally { await dir.close(); }
+  return parseUnadmittedTurn(JSON.parse(text), job);
 }
 
 const MAX_LINE = 262_144;

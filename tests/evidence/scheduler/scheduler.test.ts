@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { dailyFireMinutes, failureBackoffMs, JOBS, scheduleGaps, startScheduler } from "../../../src/runtime/scheduler";
+import { dailyFireMinutes, failureBackoffMs, inDealProtectedWindow, JOBS, nextScheduledFire, scheduleGaps, startScheduler } from "../../../src/runtime/scheduler";
 import { DEAL_AUTO_SLOTS } from "../../../src/content/deal-slot-policy";
 import { nextJobOutcome } from "../../../src/runtime/job-outcomes";
 import type { JobOutcome, JobRunOutcome } from "../../../src/runtime/job-outcomes";
@@ -84,9 +84,9 @@ const ordinaryEngagementHours = compactHours(Array.from({ length: 24 }, (_, hour
 const dealEngagementHours = compactHours([...dealPublishHours].sort((a, b) => a - b));
 
 const expected = {
-  exchange: [`1,31 ${ordinaryEngagementHours} * * *`, 1200, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "exchange", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--all-interactions", "--limit", "20"]],
-  invitations: [`0,30 ${ordinaryEngagementHours} * * *`, 900, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "invitations", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--invitation-first", "--discovery-only", "--limit", "10"]],
-  followers: [`*/15 ${ordinaryEngagementHours} * * *`, 600, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "followers", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--followers-only", "--limit", "10"]],
+  exchange: [`2,32 ${ordinaryEngagementHours} * * *`, 1200, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "exchange", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--all-interactions", "--limit", "20"]],
+  invitations: ["11,41 * * * *", 900, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "invitations", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--invitation-first", "--discovery-only", "--limit", "10"]],
+  followers: [`5,20,35,50 ${ordinaryEngagementHours} * * *`, 600, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "followers", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--followers-only", "--limit", "10"]],
   comments: ["* * * * *", 600, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "comments", "/usr/local/bin/bun", "src/engagement/reciprocity-cli.ts", "run", "--execute", "--native-api", "--incoming-comments-only", "--limit", "5"]],
   "auto-post": ["*/10 0,17-23 * * *", 1500, ["/usr/local/bin/bun", "src/runtime/publish-queue-cli.ts", "/state/publish.lock", "auto-post", "/usr/local/bin/bun", "src/content/autonomous-photo-cli.ts", "run", "--execute"]],
   "review-generate": ["*/30 0,17-23 * * *", 1500, ["/usr/bin/flock", "-n", "-E", "75", "/state/review-generation.lock", "/usr/local/bin/bun", "src/content/invitation-photo-cli.ts", "run", "--execute"]],
@@ -109,9 +109,10 @@ const expected = {
 } as const;
 
 const extras: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
-  invitations: { dealHourSchedule: `3,30 ${dealEngagementHours} * * *`, idleStretch: { runs: 3, minutes: 45 } },
-  followers: { dealHourSchedule: `4,15,30,45 ${dealEngagementHours} * * *` },
-  exchange: { dealHourSchedule: `5,31 ${dealEngagementHours} * * *` },
+  invitations: { idleStretch: { runs: 3, minutes: 45 }, resumeUnadmitted: true },
+  followers: { dealHourSchedule: `6,20,35,50 ${dealEngagementHours} * * *`, resumeUnadmitted: true },
+  exchange: { dealHourSchedule: `3,32 ${dealEngagementHours} * * *`, resumeUnadmitted: true },
+  "web-session-refresh": { resumeUnadmitted: true },
   "card-news": { quotaCadence: true },
   "deal-generate": { quotaCadence: true },
   webtoon: { quotaCadence: true },
@@ -190,9 +191,8 @@ function harness(name: string, results: { readonly code: number; readonly status
 }
 
 test.each([
-  ["invitations", [0, 30], 3],
-  ["followers", [0, 15, 30, 45], 4],
-  ["exchange", [1, 31], 5],
+  ["followers", [5, 20, 35, 50], 6],
+  ["exchange", [2, 32], 3],
 ] as const)("%s leaves each deal opening clear and keeps every other tick in the KST day", async (name, minutes, first) => {
   const run = harness(name, [{ code: 0 }, { code: 0 }]), job = JOBS[name];
   const clocks = [...run.ticks.keys()];
@@ -217,6 +217,55 @@ test.each([
   await run.fire(job.dealHourSchedule);
   expect(run.commands).toEqual([job.argv, job.argv]);
   await run.scheduler.stop();
+});
+
+test("engagement jobs are phase-separated with zero minute collisions and keep :00..:02 clear in every deal hour", () => {
+  const minutesOf = (job: { readonly schedule: string; readonly dealHourSchedule?: string }) =>
+    [job.schedule, ...(job.dealHourSchedule ? [job.dealHourSchedule] : [])].flatMap(dailyFireMinutes).sort((a, b) => a - b);
+  const exchange = minutesOf(JOBS.exchange), followers = minutesOf(JOBS.followers), invitations = minutesOf(JOBS.invitations);
+  expect(exchange).toHaveLength(48);
+  expect(followers).toHaveLength(96);
+  expect(invitations).toHaveLength(48);
+  expect(scheduleGaps(JOBS.invitations.schedule)).toEqual({ shortest: 30 * 60_000, longest: 30 * 60_000 });
+  const combined = [...exchange, ...followers, ...invitations].sort((a, b) => a - b);
+  // Zero overlapping minutes across the entire 24h KST day, and every consecutive pair stays >= 3 minutes apart.
+  expect(new Set(combined).size).toBe(combined.length);
+  for (let i = 0; i < combined.length; i++) {
+    const gap = (combined[i + 1] ?? combined[0]! + 1440) - combined[i]!;
+    expect(gap).toBeGreaterThanOrEqual(3);
+  }
+  // Deal publish hours keep :00, :01 and :02 completely free of non-priority engagement ticks.
+  for (const slot of DEAL_AUTO_SLOTS) {
+    const opening = combined.filter(at => Math.floor(at / 60) === slot.publishHour && at % 60 < 3);
+    expect(opening).toEqual([]);
+  }
+});
+
+test("nextScheduledFire and inDealProtectedWindow track KST boundaries, deal-hour shifts and month/week wraps", () => {
+  const t = (iso: string) => Date.parse(iso);
+  // Exact minute advances to the following slot; 1ms before hits the current slot.
+  expect(nextScheduledFire(JOBS.exchange.schedule, t("2026-12-30T10:02:00+09:00"), JOBS.exchange.dealHourSchedule))
+    .toBe(t("2026-12-30T10:32:00+09:00"));
+  expect(nextScheduledFire(JOBS.exchange.schedule, t("2026-12-30T10:01:59.999+09:00"), JOBS.exchange.dealHourSchedule))
+    .toBe(t("2026-12-30T10:02:00+09:00"));
+  // Transitions into the 12:00 KST deal hour shift exchange from :02 to :03.
+  expect(nextScheduledFire(JOBS.exchange.schedule, t("2026-12-30T11:32:00+09:00"), JOBS.exchange.dealHourSchedule))
+    .toBe(t("2026-12-30T12:03:00+09:00"));
+  // Month-boundary Tuesday (Sunday lies in previous month) and Saturday->Sunday week wrap.
+  expect(nextScheduledFire(JOBS.exchange.schedule, t("2026-12-01T00:02:00+09:00"), JOBS.exchange.dealHourSchedule))
+    .toBe(t("2026-12-01T00:32:00+09:00"));
+  expect(nextScheduledFire(JOBS.exchange.schedule, t("2027-01-02T23:32:00+09:00"), JOBS.exchange.dealHourSchedule))
+    .toBe(t("2027-01-03T00:02:00+09:00"));
+  // Protected deal window spans :58..:59 before each deal publish hour through :00..:02 of that hour.
+  expect(inDealProtectedWindow(t("2026-12-30T11:57:59+09:00"))).toBe(false);
+  expect(inDealProtectedWindow(t("2026-12-30T11:58:00+09:00"))).toBe(true);
+  expect(inDealProtectedWindow(t("2026-12-30T11:59:30+09:00"))).toBe(true);
+  expect(inDealProtectedWindow(t("2026-12-30T12:00:00+09:00"))).toBe(true);
+  expect(inDealProtectedWindow(t("2026-12-30T12:02:59+09:00"))).toBe(true);
+  expect(inDealProtectedWindow(t("2026-12-30T12:03:00+09:00"))).toBe(false);
+  expect(inDealProtectedWindow(t("2026-12-30T19:58:00+09:00"))).toBe(true);
+  expect(inDealProtectedWindow(t("2026-12-30T20:02:59+09:00"))).toBe(true);
+  expect(inDealProtectedWindow(t("2026-12-30T20:03:00+09:00"))).toBe(false);
 });
 
 test("a final price signal waits for an active routine check and uses its same lock once before shutdown", async () => {
@@ -325,7 +374,7 @@ test("discovery gets two hourly opportunities and never overlaps an active run",
   let tick = () => {}, launches = 0;
   const scheduler = startScheduler("invitations", {
     cron: (schedule, callback) => {
-      expect([expected.invitations[0], JOBS.invitations.dealHourSchedule]).toContain(schedule);
+      expect(schedule).toBe(expected.invitations[0]);
       tick = callback;
       return { stop() {} };
     },

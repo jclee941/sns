@@ -139,6 +139,8 @@ describe("r2-state", () => {
     expect(isTopLevelCritical("session-browser/Default/Session Storage/000001.ldb")).toBe(false);
     expect(isTopLevelCritical("session-browser/Default/Sessions/Tabs_123")).toBe(false);
     expect(isTopLevelCritical("data/scheduler-outcomes/comments.json")).toBe(false);
+    expect(shouldSyncRelPath("data/scheduler-outcomes/exchange.unadmitted.json")).toBe(true);
+    expect(isTopLevelCritical("data/scheduler-outcomes/exchange.unadmitted.json")).toBe(true);
     expect(isTopLevelCritical("runtime/publish.queue/sequence")).toBe(false);
     expect(isTopLevelCritical("data/reciprocity-1.json.lock/owner.json")).toBe(false);
     expect(isRotatingRelPath("data/threads-webhooks/abc.json")).toBe(true);
