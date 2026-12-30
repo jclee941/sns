@@ -226,9 +226,9 @@ function summarize(draft: NormalDraft): CandidateSummary | null {
 const succeeded = (value: ReviewValue): boolean =>
   ["requested", "generated", "offered", "no_action", "list", "status"].includes(value.status);
 
-function loadStyleFeedback(ports: ReviewCliPorts, accountId: string | undefined, now: number): Promise<StyleFeedback> {
+function loadStyleFeedback(dataDir: string, accountId: string | undefined, now: number): Promise<StyleFeedback> {
   if (accountId === undefined) return Promise.resolve(EMPTY_STYLE_FEEDBACK);
-  return readStyleFeedback(ports.dataDir ?? DEFAULT_DATA_DIR, accountId, now).catch(error => {
+  return readStyleFeedback(dataDir, accountId, now).catch(error => {
     // Style feedback is only a structural rhythm hint: an unreadable checkpoint logs once and never blocks generation.
     if (!(error instanceof GrowthDataError)) throw error;
     console.error(JSON.stringify({ event: "style_feedback_unavailable", reason: error.reason }));
@@ -237,10 +237,11 @@ function loadStyleFeedback(ports: ReviewCliPorts, accountId: string | undefined,
 }
 
 /** Quality inspection only: no account/store/Telegram resolution, approval, runtime writes or publishing. */
-function generateReviewCard(ports: ReviewCliPorts, config: CardConfig, previous: readonly string[]): Promise<CardNews> {
+function generateReviewCard(ports: ReviewCliPorts, config: CardConfig, previous: readonly string[], dataDir?: string): Promise<CardNews> {
   const generate = ports.card ?? generateCardNews;
+  const resolvedDataDir = dataDir ?? ports.dataDir ?? DEFAULT_DATA_DIR;
   const loadPerformance = ports.card === undefined && config.accountId !== undefined && config.accountHandle !== undefined
-    ? (now: number) => readCardPerformance(ports.dataDir ?? DEFAULT_DATA_DIR, config.accountId!, config.accountHandle!, now).catch(error => {
+    ? (now: number) => readCardPerformance(resolvedDataDir, config.accountId!, config.accountHandle!, now).catch(error => {
       // Weighting is only a tie-break hint: an unreadable record is reported and ranking proceeds by search traffic.
       if (!(error instanceof GrowthDataError)) throw error;
       console.error(JSON.stringify({ event: "card_performance_unavailable", reason: error.reason }));
@@ -248,7 +249,7 @@ function generateReviewCard(ports: ReviewCliPorts, config: CardConfig, previous:
     })
     : undefined;
   const loadCardStyleFeedback = ports.card === undefined && config.accountId !== undefined
-    ? (now: number) => loadStyleFeedback(ports, config.accountId, now).then(feedback => feedback.cardCaptionStyles)
+    ? (now: number) => loadStyleFeedback(resolvedDataDir, config.accountId, now).then(feedback => feedback.cardCaptionStyles)
     : undefined;
   if (config.requestedData === undefined) {
     return loadPerformance === undefined && loadCardStyleFeedback === undefined
@@ -400,7 +401,7 @@ export async function runReview(args: readonly string[], ports: ReviewCliPorts =
       const result = await generateCandidate(ctx, { kind: "webtoon", backlog, generate: async snapshot => {
         if (ports.webtoon !== undefined) return ports.webtoon(snapshot);
         const now = ports.now().getTime();
-        const feedback = await loadStyleFeedback(ports, account.id, now);
+        const feedback = await loadStyleFeedback(dataDir, account.id, now);
         return generateWebtoon(snapshot, { dataDir, env, now },
           feedback.storyStyles.length > 0 ? { topStyles: feedback.storyStyles } : {});
       } });
@@ -410,7 +411,7 @@ export async function runReview(args: readonly string[], ports: ReviewCliPorts =
       const result = await generateCandidate(ctx, { kind: "text-story", backlog, generate: async snapshot => {
         if (ports.textStory !== undefined) return ports.textStory(snapshot);
         const now = ports.now().getTime();
-        const feedback = await loadStyleFeedback(ports, account.id, now);
+        const feedback = await loadStyleFeedback(dataDir, account.id, now);
         return generateTextStory(snapshot, { env, now },
           feedback.storyStyles.length > 0 ? { topStyles: feedback.storyStyles } : {});
       } });
@@ -439,7 +440,7 @@ export async function runReview(args: readonly string[], ports: ReviewCliPorts =
             return ports.deal(products, batchId, candidateAt, fontPath, serifFontPath, account.username,
               recentCaptions?.length ? { recentCaptions } : undefined);
           }
-          const feedback = await loadStyleFeedback(ports, account.id, candidateAt);
+          const feedback = await loadStyleFeedback(dataDir, account.id, candidateAt);
           const tail = products.length === 1
             ? await writeDealCaptionTail({
               product: products[0]!,
@@ -474,7 +475,7 @@ export async function runReview(args: readonly string[], ports: ReviewCliPorts =
           ...(requestId === undefined ? {} : { requestId }),
           ...(dataKind === undefined ? {} : { dataKind }),
           generate: (history, used) => generateReviewCard(ports,
-            dataKind === undefined ? config : { ...config, requestedData: dataKind, publicDataUsed: used }, history) });
+            dataKind === undefined ? config : { ...config, requestedData: dataKind, publicDataUsed: used }, history, dataDir) });
       };
       if (!parsed.queued) return finish(await generate());
       const runtime = reviewRuntimeFromEnv(env, account, telegram);

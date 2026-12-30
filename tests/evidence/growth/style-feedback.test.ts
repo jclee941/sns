@@ -234,7 +234,7 @@ test("story and card-news prompts prioritize structural topStyles only when prov
   let capturedPayload: Record<string, unknown> | undefined;
   let capturedSystem = "";
   const validStory = "엘리베이터에서 층수 잘못 눌렀는데 알고 보니 내릴 층이 맞아서 혼자 민망하게 웃었잖아.";
-  await writeStory({ topic: "엘리베이터", topStyles: [topStoryStyle] }, {
+  const storyResult = await writeStory({ topic: "엘리베이터", topStyles: [topStoryStyle] }, {
     personaContext: async () => undefined,
     complete: async messages => {
       capturedSystem = String(messages[0]?.content);
@@ -242,7 +242,9 @@ test("story and card-news prompts prioritize structural topStyles only when prov
       return { main: validStory };
     },
   });
-  expect(capturedSystem).toContain("최근 반응이 좋았던 내 글");
+  expect(storyResult.inspiration).toBe("archive");
+  expect(capturedSystem).toContain("최근 반응이 좋았던 내 글에서");
+  expect(capturedSystem).not.toContain("옛 원글에서");
   expect(capturedPayload?.archiveStyle).toEqual([topStoryStyle]);
 
   let textStoryPayload: Record<string, unknown> | undefined;
