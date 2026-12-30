@@ -1,0 +1,240 @@
+name: cloudflare-deploy
+
+# Automatic Cloudflare Worker + Container deployment on main merges.
+# Fails closed (with a step summary and no error loop) until required secrets are registered.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "cloudflare/**"
+      - "package.json"
+      - "bun.lock"
+  workflow_dispatch:
+    inputs:
+      skip_pre_flush:
+        description: Skip pre-deploy /_cf/flush (emergency recovery when the active container is wedged)
+        type: boolean
+        default: false
+
+concurrency:
+  group: cloudflare-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check required deployment secrets
+        id: secrets
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SNS_CF_ROUTE_PATTERN: ${{ secrets.SNS_CF_ROUTE_PATTERN }}
+          SNS_CF_ADMIN_TOKEN: ${{ secrets.SNS_CF_ADMIN_TOKEN }}
+          SNS_GHCR_TOKEN: ${{ secrets.SNS_GHCR_TOKEN }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID SNS_CF_ROUTE_PATTERN SNS_CF_ADMIN_TOKEN SNS_GHCR_TOKEN; do
+            if [ -z "${!name:-}" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            {
+              echo "### Cloudflare deploy skipped (missing repository secrets)"
+              echo ""
+              echo "Register the following repository secrets to enable automatic Cloudflare Container deployments:"
+              for name in "${missing[@]}"; do
+                echo "- \`$name\`"
+              done
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Pinned Bun 1.4.2
+        if: steps.secrets.outputs.ready == 'true'
+        shell: bash
+        run: |
+          sh scripts/release/toolchain.sh "$RUNNER_TEMP/sns-toolchain"
+          echo "$RUNNER_TEMP/sns-toolchain" >> "$GITHUB_PATH"
+
+      - name: Log in to GHCR
+        if: steps.secrets.outputs.ready == 'true'
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.SNS_GHCR_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u jclee941 --password-stdin >/dev/null
+
+      - name: Generate ephemeral Wrangler deploy config
+        if: steps.secrets.outputs.ready == 'true'
+        shell: bash
+        env:
+          SNS_CF_ROUTE_PATTERN: ${{ secrets.SNS_CF_ROUTE_PATTERN }}
+          SNS_GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          built_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          SNS_BUILT_AT="$built_at" bun -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            import { buildDeployWranglerConfig } from "./cloudflare/src/deploy-config.ts";
+            const base = readFileSync("cloudflare/wrangler.jsonc", "utf8");
+            const config = buildDeployWranglerConfig(base, {
+              routePattern: process.env.SNS_CF_ROUTE_PATTERN ?? "",
+              gitSha: process.env.SNS_GIT_SHA ?? "",
+              builtAt: process.env.SNS_BUILT_AT ?? "",
+            });
+            writeFileSync("cloudflare/wrangler.deploy.jsonc", JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
+          '
+          echo "Generated ephemeral cloudflare/wrangler.deploy.jsonc for commit ${SNS_GIT_SHA:0:12} at ${built_at}"
+
+      - name: Pre-deploy R2 flush
+        if: steps.secrets.outputs.ready == 'true' && (github.event_name != 'workflow_dispatch' || inputs.skip_pre_flush != true)
+        shell: bash
+        env:
+          SNS_CF_ROUTE_PATTERN: ${{ secrets.SNS_CF_ROUTE_PATTERN }}
+          SNS_CF_ADMIN_TOKEN: ${{ secrets.SNS_CF_ADMIN_TOKEN }}
+        run: |
+          set -euo pipefail
+          bun -e '
+            import { validateRoutePattern } from "./cloudflare/src/deploy-config.ts";
+            const host = validateRoutePattern(process.env.SNS_CF_ROUTE_PATTERN ?? "");
+            const token = (process.env.SNS_CF_ADMIN_TOKEN ?? "").trim();
+            if (!token) {
+              console.error(JSON.stringify({ step: "pre_flush", ok: false, error: "missing_admin_token" }));
+              process.exit(1);
+            }
+            let res: Response;
+            try {
+              res = await fetch("https://" + host + "/_cf/flush", {
+                method: "POST",
+                headers: { authorization: "Bearer " + token },
+                signal: AbortSignal.timeout(135_000),
+              });
+            } catch (err) {
+              console.error(JSON.stringify({ step: "pre_flush", ok: false, error: err instanceof Error ? err.name : "fetch_failed" }));
+              process.exit(1);
+            }
+            let body: Record<string, unknown> | null = null;
+            try {
+              const parsed: unknown = await res.json();
+              if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+                body = parsed as Record<string, unknown>;
+              }
+            } catch {
+              body = null;
+            }
+            const errorToken = typeof body?.["error"] === "string" ? body["error"] : null;
+            const exitCode = typeof body?.["exitCode"] === "number" ? body["exitCode"] : null;
+            if (res.status === 200 && body?.["ok"] === true) {
+              console.log(JSON.stringify({ step: "pre_flush", ok: true, httpStatus: res.status, exitCode }));
+              process.exit(0);
+            }
+            if (res.status === 409 && errorToken === "flush_refused_not_active") {
+              console.log(JSON.stringify({ step: "pre_flush", ok: true, skipped: true, httpStatus: res.status, reason: errorToken }));
+              process.exit(0);
+            }
+            console.error(JSON.stringify({ step: "pre_flush", ok: false, httpStatus: res.status, exitCode, error: errorToken ?? "flush_failed" }));
+            process.exit(1);
+          '
+
+      - name: Deploy Cloudflare Worker and Container
+        if: steps.secrets.outputs.ready == 'true'
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+          WRANGLER_HIDE_BANNER: "true"
+        run: |
+          set -euo pipefail
+          cd cloudflare
+          npx --yes wrangler@4 deploy --config wrangler.deploy.jsonc
+
+      - name: Verify live /_cf/status commit and image match
+        if: steps.secrets.outputs.ready == 'true'
+        shell: bash
+        env:
+          SNS_CF_ROUTE_PATTERN: ${{ secrets.SNS_CF_ROUTE_PATTERN }}
+          SNS_CF_ADMIN_TOKEN: ${{ secrets.SNS_CF_ADMIN_TOKEN }}
+          SNS_GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          bun -e '
+            import { appendFileSync } from "node:fs";
+            import { evaluateDeployStatus, validateRoutePattern } from "./cloudflare/src/deploy-config.ts";
+            const host = validateRoutePattern(process.env.SNS_CF_ROUTE_PATTERN ?? "");
+            const token = (process.env.SNS_CF_ADMIN_TOKEN ?? "").trim();
+            const expectedSha = (process.env.SNS_GIT_SHA ?? "").trim();
+            const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+            const maxAttempts = 12;
+            const retryDelayMs = 10_000;
+            let lastReport: Record<string, unknown> = { ok: false, reason: "no_attempts" };
+
+            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+              try {
+                const res = await fetch("https://" + host + "/_cf/status", {
+                  method: "GET",
+                  headers: { authorization: "Bearer " + token },
+                  signal: AbortSignal.timeout(120_000),
+                });
+                let parsed: unknown = null;
+                try { parsed = await res.json(); } catch { parsed = null; }
+                const check = res.ok ? evaluateDeployStatus(parsed, expectedSha) : null;
+                lastReport = check
+                  ? { attempt, httpStatus: res.status, ok: check.ok, reason: check.reason, ...check.summary }
+                  : { attempt, httpStatus: res.status, ok: false, reason: "http_error" };
+                console.log(JSON.stringify({ step: "verify_status", ...lastReport }));
+                if (check?.ok) {
+                  if (summaryPath) {
+                    const q = "\x60";
+                    appendFileSync(summaryPath, [
+                      "### Cloudflare deploy verified",
+                      "",
+                      "- Commit: " + q + check.summary.deployedCommit + q,
+                      "- Built at: " + q + (check.summary.builtAt ?? "unknown") + q,
+                      "- Mode: " + q + (check.summary.startedMode ?? "unknown") + q,
+                      "- Attempts: " + attempt + "/" + maxAttempts,
+                      "",
+                    ].join("\n"));
+                  }
+                  process.exit(0);
+                }
+              } catch (err) {
+                lastReport = { attempt, ok: false, reason: err instanceof Error ? err.name : "fetch_failed" };
+                console.log(JSON.stringify({ step: "verify_status", ...lastReport }));
+              }
+              if (attempt < maxAttempts) await Bun.sleep(retryDelayMs);
+            }
+
+            if (summaryPath) {
+              const q = "\x60";
+              appendFileSync(summaryPath, [
+                "### Cloudflare deploy verification failed",
+                "",
+                "- Expected commit: " + q + expectedSha + q,
+                "- Last state: " + q + JSON.stringify(lastReport) + q,
+                "",
+              ].join("\n"));
+            }
+            process.exit(1);
+          '
+
+      - name: Clean up ephemeral config and log out of GHCR
+        if: always()
+        shell: bash
+        run: |
+          rm -f cloudflare/wrangler.deploy.jsonc
+          docker logout ghcr.io >/dev/null 2>&1 || true

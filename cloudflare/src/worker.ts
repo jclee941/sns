@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { EMPTY_BUILD_INFO, readContainerBuildInfo } from "./build-info";
 import {
   ContainerLifecycleGate,
   planContainerTransition,
@@ -364,6 +365,9 @@ export class SnsContainer extends DurableObject<Env> {
         ]);
         const startedMode = startedModeRaw ?? configuredMode;
         const targetImage = this.ctx.container ? this.resolveBaseImage(this.ctx.container) : null;
+        const buildInfo = this.ctx.container?.running
+          ? await readContainerBuildInfo((argv, options) => this.execCommand(argv, options))
+          : EMPTY_BUILD_INFO;
         const result: Record<string, unknown> = {
           running: Boolean(this.ctx.container?.running),
           configuredMode,
@@ -372,6 +376,8 @@ export class SnsContainer extends DurableObject<Env> {
           targetImage,
           startedImage: startedImage ?? null,
           imageMismatch: targetImage !== null && startedImage !== targetImage,
+          deployedCommit: buildInfo.deployedCommit,
+          builtAt: buildInfo.builtAt,
           lastStartedAt: lastStartedAt ?? null,
           lastContainerExit: lastContainerExit ?? null,
           latestSnapshot: latestSnapshot ?? null,

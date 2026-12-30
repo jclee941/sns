@@ -293,6 +293,102 @@ test("the split engagement schedules use their exact maximum gaps without relaxi
       expect.objectContaining({ kind: "stale_outcome", job }));
   }
 });
+
+test("active repeated-failure backoff extends the stale_outcome deadline to the post-backoff fire without hiding real stalls", async () => {
+  const { config } = await fixture();
+  const followersConfig = { ...config, jobs: ["followers"], consecutiveFailures: 10 };
+  const staleOf = async (cfg: HealthConfig, at: number) =>
+    (await checkHealth(cfg, at)).findings.filter(finding => finding.kind === "stale_outcome");
+
+  // Three identical timeout failures ending at 23:55:23 KST -> 30m backoff until 00:25:23 KST ->
+  // next scheduled fire is 00:35:00 KST; deadline is 00:35:00 + 10m timeout + 10m grace = 00:55:00 KST.
+  const t3 = Date.parse("2026-12-30T23:55:23+09:00");
+  for (let i = 1; i <= 3; i++) {
+    await saveJobOutcome(config.outcomesDir, {
+      job: "followers", runId: `to-${i}`, finishedAt: t3 - (3 - i) * 15 * 60_000,
+      exitCode: 143, timedOut: true, error: null, reason: null,
+    });
+  }
+  // 44.6m after t3 (> 36m regular window): still inside the backoff + next-fire budget, so no false stale_outcome.
+  expect(await staleOf(followersConfig, Date.parse("2026-12-31T00:40:00+09:00"))).toEqual([]);
+  const backoffDeadline = Date.parse("2026-12-31T00:55:00+09:00");
+  expect(await staleOf(followersConfig, backoffDeadline)).toEqual([]);
+  // Once the post-backoff fire + timeout + grace passes with no finished run, stale_outcome still alerts.
+  expect(await staleOf(followersConfig, backoffDeadline + 1)).toEqual([
+    expect.objectContaining({ id: "stale:followers:to-3", kind: "stale_outcome", job: "followers" }),
+  ]);
+
+  // Deal-hour schedule awareness + exact-minute boundary:
+  // 11:36:00.000 + 30m = 12:06:00.000 (exact deal-hour tick eligible immediately -> deadline 12:26:00).
+  const exactDeal = Date.parse("2026-12-30T11:36:00.000+09:00");
+  for (let i = 1; i <= 3; i++) {
+    await saveJobOutcome(config.outcomesDir, {
+      job: "followers", runId: `deal-exact-${i}`, finishedAt: exactDeal - (3 - i) * 15 * 60_000,
+      exitCode: 1, timedOut: false, error: null, reason: null,
+    });
+  }
+  const exactDeadline = Date.parse("2026-12-30T12:26:00.000+09:00");
+  expect(await staleOf(followersConfig, exactDeadline)).toEqual([]);
+  expect(await staleOf(followersConfig, exactDeadline + 1)).toHaveLength(1);
+
+  // 1ms later (11:36:00.001 + 30m = 12:06:00.001): 12:06:00 is skipped by backoff -> next fire 12:20:00 -> deadline 12:40:00.
+  await saveJobOutcome(config.outcomesDir, {
+    job: "followers", runId: "deal-after-1", finishedAt: exactDeal + 1,
+    exitCode: 1, timedOut: false, error: null, reason: null,
+  });
+  const shiftedDeadline = Date.parse("2026-12-30T12:40:00.000+09:00");
+  expect(await staleOf(followersConfig, shiftedDeadline)).toEqual([]);
+  expect(await staleOf(followersConfig, shiftedDeadline + 1)).toHaveLength(1);
+
+  // A deferred exit 75 recorded after backoff already elapsed keeps the regular window from outcome.finishedAt.
+  const deferredAt = Date.parse("2026-12-30T12:25:00.000+09:00");
+  await saveJobOutcome(config.outcomesDir, {
+    job: "followers", runId: "deal-deferred", finishedAt: deferredAt,
+    exitCode: 75, timedOut: false, error: null, reason: null,
+  });
+  const regularAfterDeferred = deferredAt + (16 + 10 + 10) * 60_000;
+  expect(await staleOf(followersConfig, regularAfterDeferred)).toEqual([]);
+  expect(await staleOf(followersConfig, regularAfterDeferred + 1)).toHaveLength(1);
+});
+
+test("stale_outcome backoff does not apply to <3 failures, target-scoped exit_2, or quotaCadence jobs", async () => {
+  const { config } = await fixture();
+  const staleOf = async (job: string, at: number) =>
+    (await checkHealth({ ...config, jobs: [job], consecutiveFailures: 10 }, at)).findings.filter(finding => finding.kind === "stale_outcome");
+  const base = Date.parse("2026-12-30T23:55:23+09:00");
+
+  // Only 2 identical failures (< 3): regular followers window (16 + 10 + 10 = 36m).
+  for (let i = 1; i <= 2; i++) {
+    await saveJobOutcome(config.outcomesDir, {
+      job: "followers", runId: `two-${i}`, finishedAt: base - (2 - i) * 15 * 60_000,
+      exitCode: 1, timedOut: false, error: null, reason: null,
+    });
+  }
+  const regularFollowers = base + 36 * 60_000;
+  expect(await staleOf("followers", regularFollowers)).toEqual([]);
+  expect(await staleOf("followers", regularFollowers + 1)).toHaveLength(1);
+
+  // Target-scoped exit_2 never enters scheduler backoff: regular followers window still applies.
+  for (let i = 1; i <= 3; i++) {
+    await saveJobOutcome(config.outcomesDir, {
+      job: "followers", runId: `target-${i}`, finishedAt: base - (3 - i) * 15 * 60_000,
+      exitCode: 2, timedOut: false, error: null, reason: null, status: "partial",
+    });
+  }
+  expect(await staleOf("followers", regularFollowers)).toEqual([]);
+  expect(await staleOf("followers", regularFollowers + 1)).toHaveLength(1);
+
+  // quotaCadence job (card-news: 1m gap + 30m timeout + 10m grace = 41m) never backs off.
+  for (let i = 1; i <= 3; i++) {
+    await saveJobOutcome(config.outcomesDir, {
+      job: "card-news", runId: `quota-${i}`, finishedAt: base - (3 - i) * 60_000,
+      exitCode: 1, timedOut: false, error: null, reason: null,
+    });
+  }
+  const regularCardNews = base + (1 + 30 + 10) * 60_000;
+  expect(await staleOf("card-news", regularCardNews)).toEqual([]);
+  expect(await staleOf("card-news", regularCardNews + 1)).toHaveLength(1);
+});
 test("a lock-busy streak alerts at the configured count under the id of its first deferred run", async () => {
   const { config, outcome } = await fixture();
   for (let i = 1; i <= 5; i++) await outcome("card-news", 75, `busy-${i}`);

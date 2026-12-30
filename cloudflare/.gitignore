@@ -1,3 +1,4 @@
 .wrangler/
 node_modules/
 wrangler.local.jsonc
+wrangler.deploy.jsonc
