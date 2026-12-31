@@ -135,7 +135,7 @@ const env = { SNS_PERSONA: "eunji", THREADS_USERNAME: ACCOUNT.username, THREADS_
 const partnerRow = (productId: string, name: string, price: number) => ({
   productId, name, price, itemId: "100", vendorItemId: "200", imageUrl: "https://thumbnail.coupangcdn.com/test.jpg",
 });
-test("defaults use both direct boards, omit blocked jirum/algumon, retain a cross-post hot signal and bind only the cited option from Partners", async () => {
+test("defaults use ruliweb, arca and goldbox, omit blocked quasarzone/jirum/algumon, retain a cross-post hot signal and bind only the cited option from Partners", async () => {
   const dataDir = await temporary(), queries: string[] = [], links: string[] = [], reads: string[] = [];
   const direct = partnerRow("111", "라임 & 레몬 탄산수", 16000);
   const api: CoupangPartnersApi = {
@@ -145,6 +145,11 @@ test("defaults use both direct boards, omit blocked jirum/algumon, retain a cros
   };
   const ruliwebList = `<tr class="table_body"><td class="id">601</td><td class="subject"><a class="subject_link" href="/market/board/1020/read/601">[쿠팡] 라임 &amp; 레몬 탄산수 500ml 24개 (16,000원/무료)</a></td><td class="recomd">12</td></tr>`;
   const ruliwebPost = `<meta property="og:title" content="[쿠팡] 라임 &amp; 레몬 탄산수 500ml 24개 (16,000원/무료)"/>`;
+  // Persisted quasarzone backoff from prior runs stays readable when defaults omit quasarzone.
+  await Bun.write(join(dataDir, `deal-collection-${ACCOUNT.id}.json`), JSON.stringify({
+    accountId: ACCOUNT.id, day: "2026-11-14", number: 1, attemptedAt: NOW - 8 * 3_600_000,
+    sourceBackoffUntil: { quasarzone: NOW + 3_600_000 },
+  }));
   const result = await runDealCollect(["run"], { dataDir, environment: async () => env, now: () => NOW, partners: () => api,
     fetch: async req => {
       reads.push(req.url);
@@ -152,16 +157,15 @@ test("defaults use both direct boards, omit blocked jirum/algumon, retain a cros
       if (req.url === "https://bbs.ruliweb.com/market/board/1020/read/601") return new Response(ruliwebPost);
       if (req.url === ARCA_LIST) return new Response(arcaRow(11));
       if (req.url === ARCA_LIST + "/11") return new Response(arcaPost(11));
-      if (req.url === QUASARZONE_LIST) return new Response(qzRow(21));
-      if (req.url === qz + "21") return new Response(qzPost(21));
       if (new URL(req.url).hostname === "link.coupang.com")
         return new Response(null, { status: 302, headers: { location: productUrl(req.url.split("/").at(-1)!) } });
       throw new Error("unexpected request");
     } });
   expect(result).toMatchObject({ status: "collected", products: 2,
-    dropReasons: { "ruliweb/selection/duplicate_post": 1, "goldbox/selection/duplicate_post": 1 },
-    sourceCounts: { arca: { discovered: 1, qualified: 1, selected: 1 }, quasarzone: { discovered: 1, qualified: 1, selected: 1 } } });
-  expect(reads.some(url => url.includes("algumon") || url.includes("jirum-alarm"))).toBe(false);
+    dropReasons: { "ruliweb/selection/duplicate_post": 1 },
+    sourceCounts: { arca: { discovered: 1, qualified: 1, selected: 1 }, goldbox: { discovered: 1, qualified: 1, selected: 1 } } });
+  expect(result.sourceCounts).not.toHaveProperty("quasarzone");
+  expect(reads.some(url => url.includes("algumon") || url.includes("jirum-alarm") || url.includes("quasarzone.com"))).toBe(false);
   expect(queries).toEqual(["라임 & 레몬 탄산수 500ml 24개"]);
   expect(links.sort()).toEqual([productUrl("111"), productUrl("222")]);
   const stored = (await readDealBatch(dataDir, ACCOUNT.id))!.products;
@@ -171,6 +175,26 @@ test("defaults use both direct boards, omit blocked jirum/algumon, retain a cros
   expect(dealProductValid({ ...soda, itemId: undefined })).toBe(false);
   expect(dealProductValid({ ...soda, itemId: "999" })).toBe(false);
   expect(dealUnitOffer(soda)?.unitPrice).toContain("667원");
+
+  // Opt-in quasarzone still runs via SNS_DEAL_SOURCE, supersedes goldbox and keeps exact direct-board identity checks.
+  const optInDir = await temporary();
+  const optIn = await runDealCollect(["run"], {
+    dataDir: optInDir, environment: async () => ({ ...env, SNS_DEAL_SOURCE: "quasarzone,goldbox" }), now: () => NOW, partners: () => api,
+    fetch: async req => {
+      if (req.url === QUASARZONE_LIST) return new Response(qzRow(21));
+      if (req.url === qz + "21") return new Response(qzPost(21));
+      if (new URL(req.url).hostname === "link.coupang.com")
+        return new Response(null, { status: 302, headers: { location: productUrl(req.url.split("/").at(-1)!) } });
+      throw new Error("unexpected request");
+    },
+  });
+  expect(optIn).toMatchObject({ status: "collected", products: 1,
+    dropReasons: { "goldbox/selection/duplicate_post": 1 },
+    sourceCounts: { quasarzone: { discovered: 1, qualified: 1, selected: 1 } } });
+  const optInProduct = (await readDealBatch(optInDir, ACCOUNT.id))!.products[0]!;
+  expect(optInProduct).toMatchObject({ source: "quasarzone", itemId: "100", community: "퀘이사존", salePrice: 18000 });
+  expect(dealProductValid(optInProduct)).toBe(true);
+  expect(dealProductValid({ ...optInProduct, itemId: undefined })).toBe(false);
 });
 
 test("a direct deal never accepts a short link that omits or changes the verified option", async () => {

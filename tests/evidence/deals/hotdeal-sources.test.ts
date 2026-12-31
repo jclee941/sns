@@ -218,13 +218,13 @@ test("Goldbox participates in default sources without searches, supersedes title
     dropReasons: expect.objectContaining({ "algumon/selection/duplicate_post": 1 }) });
   expect(searches).toEqual([]);
 
-  // Scenario 2: All default community sources return 403 and Goldbox still collects (jirum/algumon are opt-in only).
+  // Scenario 2: All default community sources return 403 and Goldbox still collects (algumon/jirum/quasarzone are opt-in only).
   const dataDir2 = await temporary();
   const rescue = await runDealCollect(["run"], {
     dataDir: dataDir2, environment: async () => env, now: () => NOW, partners: () => api,
     fetch: async request => {
       const url = new URL(request.url);
-      if (["arca.live", "quasarzone.com", "bbs.ruliweb.com"].includes(url.hostname))
+      if (["arca.live", "bbs.ruliweb.com"].includes(url.hostname))
         return new Response(null, { status: 403 });
       if (url.hostname === "link.coupang.com")
         return new Response(null, { status: 302, headers: { location: "https://www.coupang.com/vp/products/777?itemId=100&vendorItemId=200" } });
@@ -232,10 +232,10 @@ test("Goldbox participates in default sources without searches, supersedes title
     },
   });
   expect(rescue).toMatchObject({ status: "collected", products: 1, sourceCounts: { goldbox: { selected: 1 } },
-    dropReasons: { "arca/discovery/arca_unavailable": 1, "quasarzone/discovery/quasarzone_unavailable": 1,
-      "ruliweb/discovery/ruliweb_unavailable": 1 } });
+    dropReasons: { "arca/discovery/arca_unavailable": 1, "ruliweb/discovery/ruliweb_unavailable": 1 } });
   expect(rescue.sourceCounts).not.toHaveProperty("algumon");
   expect(rescue.sourceCounts).not.toHaveProperty("jirum");
+  expect(rescue.sourceCounts).not.toHaveProperty("quasarzone");
   expect((await readDealBatch(dataDir2, ACCOUNT.id))?.products.map(p => [p.source, p.productId])).toEqual([["goldbox", "777"]]);
 
   // Scenario 3: Zero-search Goldbox rows do not displace community tier-0 essentials in search-budget interleaving.

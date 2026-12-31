@@ -149,9 +149,10 @@ test("deals below the price floor drop for community sources while owner links r
   expect(selectDealProducts([product("15", { salePrice: 15_000 })], [], NOW).map(item => item.productId)).toEqual(["15"]);
   expect(DEFAULT_DEAL_MIN_PRICE).toBe(15_000);
   expect(DEFAULT_DEAL_MAX_PRICE).toBe(100_000);
-  expect(DEFAULT_DEAL_BOARDS).toEqual(["ruliweb", "arca", "quasarzone"]);
+  expect(DEFAULT_DEAL_BOARDS).toEqual(["ruliweb", "arca"]);
   expect(COMMUNITY_DEAL_SOURCES).toContain("jirum");
   expect(COMMUNITY_DEAL_SOURCES).toContain("algumon");
+  expect(COMMUNITY_DEAL_SOURCES).toContain("quasarzone");
   expect(dealMinPrice(undefined)).toBe(DEFAULT_DEAL_MIN_PRICE);
   expect(dealMinPrice("5000")).toBe(5_000);
   expect(dealMinPrice("0")).toBe(0);
