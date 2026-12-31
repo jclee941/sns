@@ -21,11 +21,11 @@ labels:
 # The sole deployment image pins. Releases edit the worker digests; the browser pin changes by hand.
 images:
   - name: ghcr.io/jclee941/sns/worker
-    digest: sha256:c030e0f5dac4fa69faa6cece8ce72b38a39cb88a6be378b818765e40f3b8279c
+    digest: sha256:aa630012863720dd16a8592989d1892e1e15d4b55bc3b22ebab3762321157ccc
   - name: ghcr.io/jclee941/sns/render-worker
-    digest: sha256:8f0cba7003e3a3062e794faad2825ef91a32a8584c275add3336fc4132d5a393
+    digest: sha256:171764c11a2d6e3e6ed07f65f8c97ad0d04bf8a1a3da71a4116fa5ce917cf2a4
   - name: ghcr.io/jclee941/sns/browser-worker
-    digest: sha256:089a24406ecda593fd822f94458a1757d37b443a3e9856f5356a406538476d56
+    digest: sha256:74264e7041534b14512061be781af6be085a9eb96486052a8f423ca3b647f2b0
   - name: ghcr.io/jclee941/sns/session-browser
     digest: sha256:fc93f8f268d4906ce1f382758da11f79ff5f22d42621bca4363ac7b5390a9b38
 configMapGenerator:
