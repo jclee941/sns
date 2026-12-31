@@ -141,8 +141,8 @@ name segment (`마이크로화이바`, `건조기 시트`, `에어프라이어 �
 Products stored earlier keep their `priceHistory`, `originalPrice`, `discountRate` and `optionName` and stay valid; their
 saved replies stay byte-bound, and an empty selection keeps the persisted reason `not_enough_historical_low`.
 
-The collector defaults to `ruliweb,jirum,arca,quasarzone,goldbox`. The runtime file can set
-`SNS_DEAL_SOURCE` to a comma-separated list of distinct sources from that set plus `algumon`, or to `owner` alone.
+The collector defaults to `ruliweb,arca,goldbox`. The runtime file can set
+`SNS_DEAL_SOURCE` to a comma-separated list of distinct sources from that set plus `algumon`, `jirum`, and `quasarzone`, or to `owner` alone.
 An explicit list is used as written. Unknown and retired sources (`fallcent`, `lowchart`) are refused.
 A failed source only drops its own discovery. The run blocks on discovery when every active source fails.
 
@@ -502,11 +502,11 @@ their current respective workers. The private generator needs no Partners
 or browser credentials.
 
 The default collector settings are shown below. Leaving `SNS_DEAL_SOURCE` unset uses these sources.
-To pause both direct boards, set `SNS_DEAL_SOURCE=ruliweb,jirum,goldbox` in the collector runtime file.
+To pause the active direct board, set `SNS_DEAL_SOURCE=ruliweb,goldbox` in the collector runtime file.
 Keep the updated readers for any existing direct-board batches and drafts.
 
 ```text
-SNS_DEAL_SOURCE=ruliweb,jirum,arca,quasarzone,goldbox
+SNS_DEAL_SOURCE=ruliweb,arca,goldbox
 SNS_DATA_DIR=/data
 ```
 

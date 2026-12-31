@@ -31,8 +31,8 @@ export class DealError extends Error {
 export const DIRECT_DEAL_BOARDS = ["arca", "quasarzone"] as const;
 export type DirectDealBoard = (typeof DIRECT_DEAL_BOARDS)[number];
 export const isDirectDealBoard = (source: unknown): source is DirectDealBoard => DIRECT_DEAL_BOARDS.some(board => board === source);
-export const DEFAULT_DEAL_BOARDS = ["ruliweb", ...DIRECT_DEAL_BOARDS] as const;
-export const COMMUNITY_DEAL_SOURCES = ["algumon", "jirum", ...DEFAULT_DEAL_BOARDS] as const;
+export const DEFAULT_DEAL_BOARDS = ["ruliweb", "arca"] as const;
+export const COMMUNITY_DEAL_SOURCES = ["algumon", "jirum", ...DEFAULT_DEAL_BOARDS, "quasarzone"] as const;
 export type CommunityDealSource = (typeof COMMUNITY_DEAL_SOURCES)[number];
 const PRODUCT_SOURCES = [...COMMUNITY_DEAL_SOURCES, "lowchart", "fallcent", "goldbox", "owner"] as const;
 /** Community deals older than 6 h trail fresh deals. Those older than 12 h never reach Partners. */
