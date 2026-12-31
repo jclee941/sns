@@ -1,15 +1,8 @@
 name: cloudflare-deploy
 
-# Automatic Cloudflare Worker + Container deployment on main merges.
+# Manual-only Cloudflare Worker + Container deployment (push auto-deploy disabled to enforce $0 CF overage after K3s cutback).
 # Fails closed (with a step summary and no error loop) until required secrets are registered.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "src/**"
-      - "cloudflare/**"
-      - "package.json"
-      - "bun.lock"
   workflow_dispatch:
     inputs:
       skip_pre_flush:

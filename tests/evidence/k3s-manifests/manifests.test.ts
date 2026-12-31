@@ -273,6 +273,39 @@ test("sanitized review pods never mount subPath runtime in any container or init
     const gate = (spec.initContainers ?? []).find(container => container.name === "gate")!;
     expect(gate.command!.join("\n")).toContain("/run/sns-locks/review-posts.enabled");
     expect(gate.volumeMounts).toContainEqual({ name: "state", mountPath: "/run/sns-locks", subPath: "runtime/locks", readOnly: true });
+    for (const container of spec.containers) {
+      const env = Object.fromEntries((container.env ?? []).map(entry => [entry.name, entry.value]));
+      expect(env["SNS_PERSONAS_FILE"]).toBe("/run/config/sns/personas.json");
+      expect(container.volumeMounts ?? []).toContainEqual({
+        name: "state",
+        mountPath: "/run/config/sns/personas.json",
+        subPath: "runtime/personas.json",
+        readOnly: true,
+      });
+    }
+  }
+});
+
+test("only the health container mounts the optional t3-defect-webhook Secret", () => {
+  const report = workers.find(worker => worker.metadata.name === "sns-report-activity")!;
+  const spec = templateSpec(report) as PodTemplateSpec & {
+    volumes?: { name: string; secret?: { secretName: string; optional?: boolean; defaultMode?: number } }[];
+    containers: (Container & { volumeMounts?: Mount[] })[];
+  };
+  expect(spec.volumes ?? []).toContainEqual({
+    name: "t3-defect-webhook",
+    secret: { secretName: "t3-defect-webhook", optional: true, defaultMode: 0o400 },
+  });
+  for (const container of spec.containers) {
+    const env = Object.fromEntries((container.env ?? []).map(entry => [entry.name, entry.value]));
+    const mounted = (container.volumeMounts ?? []).some(mount => mount.name === "t3-defect-webhook");
+    if (container.name === "health") {
+      expect(env["SNS_T3_DEFECT_WEBHOOK_ENV_PATH"]).toBe("/run/secrets/t3-defect/config");
+      expect(mounted).toBe(true);
+    } else {
+      expect(env["SNS_T3_DEFECT_WEBHOOK_ENV_PATH"]).toBeUndefined();
+      expect(mounted).toBe(false);
+    }
   }
 });
 
@@ -380,13 +413,16 @@ test("everything deploys into namespace sns through the single sns Application",
   }
   const argo = (await Bun.file(resolve(root, "deploy/k3s/argocd/application.yaml")).text()).split(/^---\s*$/m)
     .map(document => Bun.YAML.parse(document) as { kind: string; metadata: { name: string }; spec: {
-      destinations?: { namespace: string }[]; destination?: { namespace: string }; source?: { path: string };
+      sourceRepos?: string[];
+      destinations?: { namespace: string }[]; destination?: { namespace: string }; source?: { path: string; repoURL?: string };
       ignoreDifferences?: { group: string; kind: string; jsonPointers: string[] }[] } } | null)
     .filter(document => document !== null);
   expect(argo.map(document => `${document.kind}/${document.metadata.name}`)).toEqual(["AppProject/sns", "Application/sns"]);
   const [project, application] = argo;
+  expect(project!.spec.sourceRepos).toEqual(["https://github.com/jclee941/sns.git"]);
   expect(project!.spec.destinations!.map(destination => destination.namespace)).toEqual(["sns"]);
   expect(application!.spec.destination!.namespace).toBe("sns");
+  expect(application!.spec.source!.repoURL).toBe("https://github.com/jclee941/sns.git");
   expect(application!.spec.source!.path).toBe("deploy/k3s");
   // A worker, the tunnel connector or the runner scaled to 0 must survive self-heal.
   for (const kind of ["Deployment", "StatefulSet"]) {

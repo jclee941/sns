@@ -337,6 +337,8 @@ spec:
             # Optional outbound issue grant in the existing protected credential file; no inbound endpoint.
             - name: SNS_ERROR_ISSUES_ENV_PATH
               value: /run/secrets/activity-telegram/config
+            - name: SNS_T3_DEFECT_WEBHOOK_ENV_PATH
+              value: /run/secrets/t3-defect/config
           securityContext:
             allowPrivilegeEscalation: false
           volumeMounts:
@@ -358,10 +360,18 @@ spec:
               mountPath: /run/secrets/activity-telegram/config
               subPath: secrets/activity-telegram
               readOnly: true
+            - name: t3-defect-webhook
+              mountPath: /run/secrets/t3-defect
+              readOnly: true
       volumes:
         - name: state
           persistentVolumeClaim:
             claimName: state
+        - name: t3-defect-webhook
+          secret:
+            secretName: t3-defect-webhook
+            optional: true
+            defaultMode: 256 # 0400
 ---
 # Copies the browser's cookies into the protected web session under the publish lock. It reads the profile
 # on the same node as the browser (the cookie database is only coherent there) and has no network at all

@@ -75,9 +75,9 @@
 
 커스텀 도메인 존의 `http_request_firewall_custom` 규칙에 운영 호스트의 `/media/*`, `/webhook`, `/_cf/*`, `/`, `/health` 경로만 한정해 `securityLevel`/`http_request_sbfm`/`bic`/`hot`/`uaBlock` 스킵 규칙을 등록합니다(`/webhook`은 HMAC 서명, `/media/once/*`는 일회성 암호화 토큰, `/_cf/*`는 Bearer 토큰으로 별도 인증됨).
 
-## 자동 배포 (GitHub Actions CD)
+## 수동 배포 (GitHub Actions CD)
 
-`main` 브랜치에 `src/**`, `cloudflare/**`, `package.json`, `bun.lock` 변경이 병합되면 [`.github/workflows/cloudflare-deploy.yml`](../.github/workflows/cloudflare-deploy.yml)이 자동으로 실행됩니다(`workflow_dispatch` 수동 실행 지원, `concurrency: cloudflare-deploy` 직렬화).
+Cloudflare Containers 무료 한도 초과 방지를 위해 주 운영을 K3s로 복귀함에 따라 `push` 자동 배포는 비활성화되어 있으며, [`.github/workflows/cloudflare-deploy.yml`](../.github/workflows/cloudflare-deploy.yml)은 **`workflow_dispatch` 수동 실행 전용**으로만 동작합니다(`concurrency: cloudflare-deploy` 직렬화).
 
 - **퍼블릭 저장소 안전 계약**: 커스텀 도메인 `routes`는 `cloudflare/wrangler.jsonc`에 커밋하지 않습니다. 워크플로는 실행 시점에만 `SNS_CF_ROUTE_PATTERN` 시크릿과 `SNS_GIT_SHA`/`SNS_BUILT_AT` 빌드 변수를 주입한 비추적 임시 파일 `cloudflare/wrangler.deploy.jsonc`를 생성해 배포하고, `if: always()` 단계에서 즉시 삭제합니다(도메인·토큰·진단 원문 로그 출력 금지).
 - **Fail-closed 시크릿 게이트**: 아래 필수 시크릿 중 하나라도 미등록이면 배포를 실패 루프에 빠뜨리지 않고 `GITHUB_STEP_SUMMARY`에 누락된 시크릿 이름만 안내한 뒤 안전 종료합니다.
