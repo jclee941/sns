@@ -413,13 +413,16 @@ test("everything deploys into namespace sns through the single sns Application",
   }
   const argo = (await Bun.file(resolve(root, "deploy/k3s/argocd/application.yaml")).text()).split(/^---\s*$/m)
     .map(document => Bun.YAML.parse(document) as { kind: string; metadata: { name: string }; spec: {
-      destinations?: { namespace: string }[]; destination?: { namespace: string }; source?: { path: string };
+      sourceRepos?: string[];
+      destinations?: { namespace: string }[]; destination?: { namespace: string }; source?: { path: string; repoURL?: string };
       ignoreDifferences?: { group: string; kind: string; jsonPointers: string[] }[] } } | null)
     .filter(document => document !== null);
   expect(argo.map(document => `${document.kind}/${document.metadata.name}`)).toEqual(["AppProject/sns", "Application/sns"]);
   const [project, application] = argo;
+  expect(project!.spec.sourceRepos).toEqual(["https://github.com/jclee941/sns.git"]);
   expect(project!.spec.destinations!.map(destination => destination.namespace)).toEqual(["sns"]);
   expect(application!.spec.destination!.namespace).toBe("sns");
+  expect(application!.spec.source!.repoURL).toBe("https://github.com/jclee941/sns.git");
   expect(application!.spec.source!.path).toBe("deploy/k3s");
   // A worker, the tunnel connector or the runner scaled to 0 must survive self-heal.
   for (const kind of ["Deployment", "StatefulSet"]) {
