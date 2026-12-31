@@ -273,6 +273,39 @@ test("sanitized review pods never mount subPath runtime in any container or init
     const gate = (spec.initContainers ?? []).find(container => container.name === "gate")!;
     expect(gate.command!.join("\n")).toContain("/run/sns-locks/review-posts.enabled");
     expect(gate.volumeMounts).toContainEqual({ name: "state", mountPath: "/run/sns-locks", subPath: "runtime/locks", readOnly: true });
+    for (const container of spec.containers) {
+      const env = Object.fromEntries((container.env ?? []).map(entry => [entry.name, entry.value]));
+      expect(env["SNS_PERSONAS_FILE"]).toBe("/run/config/sns/personas.json");
+      expect(container.volumeMounts ?? []).toContainEqual({
+        name: "state",
+        mountPath: "/run/config/sns/personas.json",
+        subPath: "runtime/personas.json",
+        readOnly: true,
+      });
+    }
+  }
+});
+
+test("only the health container mounts the optional t3-defect-webhook Secret", () => {
+  const report = workers.find(worker => worker.metadata.name === "sns-report-activity")!;
+  const spec = templateSpec(report) as PodTemplateSpec & {
+    volumes?: { name: string; secret?: { secretName: string; optional?: boolean; defaultMode?: number } }[];
+    containers: (Container & { volumeMounts?: Mount[] })[];
+  };
+  expect(spec.volumes ?? []).toContainEqual({
+    name: "t3-defect-webhook",
+    secret: { secretName: "t3-defect-webhook", optional: true, defaultMode: 0o400 },
+  });
+  for (const container of spec.containers) {
+    const env = Object.fromEntries((container.env ?? []).map(entry => [entry.name, entry.value]));
+    const mounted = (container.volumeMounts ?? []).some(mount => mount.name === "t3-defect-webhook");
+    if (container.name === "health") {
+      expect(env["SNS_T3_DEFECT_WEBHOOK_ENV_PATH"]).toBe("/run/secrets/t3-defect/config");
+      expect(mounted).toBe(true);
+    } else {
+      expect(env["SNS_T3_DEFECT_WEBHOOK_ENV_PATH"]).toBeUndefined();
+      expect(mounted).toBe(false);
+    }
   }
 });
 

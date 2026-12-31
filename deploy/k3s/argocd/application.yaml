@@ -11,7 +11,7 @@ metadata:
 spec:
   description: SNS runtime and release runner
   sourceRepos:
-    - git@github.com:jclee941/sns.git
+    - https://github.com/jclee941/sns.git
   destinations:
     - server: https://kubernetes.default.svc
       namespace: sns
@@ -31,7 +31,7 @@ metadata:
 spec:
   project: sns
   source:
-    repoURL: git@github.com:jclee941/sns.git
+    repoURL: https://github.com/jclee941/sns.git
     targetRevision: main
     path: deploy/k3s
   destination:

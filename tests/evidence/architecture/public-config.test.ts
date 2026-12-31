@@ -96,8 +96,10 @@ test("wrangler.jsonc names the sns Worker and keeps custom-domain routes out of 
   expect(ignore).toContain("wrangler.deploy.jsonc");
 });
 
-test("cloudflare-deploy workflow keeps fail-closed secret gate, serialized concurrency, and always cleanup", () => {
+test("cloudflare-deploy workflow stays manual-only with fail-closed secret gate, serialized concurrency, and always cleanup", () => {
   const workflow = readFileSync(join(REPO_ROOT, ".github/workflows/cloudflare-deploy.yml"), "utf8");
+  expect(workflow).toContain("workflow_dispatch:");
+  expect(workflow).not.toMatch(/^\s*push:\s*$/mu);
   expect(workflow).toContain("group: cloudflare-deploy");
   expect(workflow).toContain("cancel-in-progress: false");
   for (const secret of [
